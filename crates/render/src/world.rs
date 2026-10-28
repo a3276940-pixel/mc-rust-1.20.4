@@ -29,7 +29,57 @@ pub struct WorldFrame {
     pub fog_end: f32,
     /// Boxes to outline (the targeted block), camera-relative: min x, y, z, max x, y, z.
     pub outline: Vec<[f32; 6]>,
+    /// Entity triangles this frame, grouped by texture (see `Renderer::upload_entity_texture`).
+    pub entities: Vec<EntityBatch>,
 }
+
+/// Triangles sharing one entity texture: `mc_mesh::entity::EntityVertex` as bytes (24 each:
+/// camera-relative position, UV, colour).
+#[derive(Clone, Debug, Default)]
+pub struct EntityBatch {
+    pub texture: u32,
+    pub vertices: Vec<u8>,
+}
+
+const ENTITY_SHADER: &str = r#"
+struct U {
+    view_proj: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    params: vec4<f32>,
+    screen: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: U;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct VO {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) dist: f32,
+};
+
+@vertex
+fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) c: vec4<f32>) -> VO {
+    var o: VO;
+    o.pos = u.view_proj * vec4<f32>(p, 1.0);
+    o.uv = uv;
+    o.color = c;
+    o.dist = length(p);
+    return o;
+}
+
+// RenderType.entityCutoutNoCull: alpha below 0.1 is cut out.
+@fragment
+fn fs(i: VO) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, i.uv) * i.color;
+    if (c.a < 0.1) {
+        discard;
+    }
+    let f = clamp((i.dist - u.params.x) / max(u.params.y - u.params.x, 0.001), 0.0, 1.0);
+    return vec4<f32>(mix(c.rgb, u.fog_color.rgb, f), 1.0);
+}
+"#;
 
 /// Section mesh data handed to the renderer (`mc_mesh::SectionMesh` as bytes): merged faces
 /// for the solid and cutout layers, and other quads for all three layers.
@@ -169,6 +219,13 @@ pub(crate) struct WorldRenderer {
     /// Outline edges for this frame (two points each).
     line_buf: wgpu::Buffer,
     line_count: u32,
+    entity_pipeline: wgpu::RenderPipeline,
+    entity_tex_layout: wgpu::BindGroupLayout,
+    entity_sampler: wgpu::Sampler,
+    entity_textures: Vec<wgpu::BindGroup>,
+    entity_buf: wgpu::Buffer,
+    /// (texture, first vertex, vertex count) for this frame.
+    entity_draws: Vec<(u32, u32, u32)>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     offsets_layout: wgpu::BindGroupLayout,
@@ -481,6 +538,70 @@ impl WorldRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let entity_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("entities"), source: wgpu::ShaderSource::Wgsl(ENTITY_SHADER.into()) });
+        let entity_tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("entity texture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let entity_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("entities"),
+            bind_group_layouts: &[&layout_bg, &entity_tex_layout],
+            push_constant_ranges: &[],
+        });
+        let entity_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("entities"),
+            layout: Some(&entity_layout),
+            vertex: wgpu::VertexState {
+                module: &entity_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4],
+                }],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &entity_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let entity_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("entity vertices"),
+            size: 1 << 20,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let (index, index_quads) = quad_indices(device, 1 << 12);
         let align = device.limits().min_uniform_buffer_offset_alignment as u64;
         let offset_stride = 16u64.div_ceil(align) * align;
@@ -493,6 +614,12 @@ impl WorldRenderer {
             line_pipeline,
             line_buf,
             line_count: 0,
+            entity_pipeline,
+            entity_tex_layout,
+            entity_sampler: nearest_sampler(device, wgpu::AddressMode::ClampToEdge),
+            entity_textures: Vec::new(),
+            entity_buf,
+            entity_draws: Vec::new(),
             uniform,
             bind_group,
             offsets_layout,
@@ -511,6 +638,21 @@ impl WorldRenderer {
             atlas_cols: (atlas.0 / cell_px) as f32,
             stats: WorldStats::default(),
         }
+    }
+
+    /// Upload an entity texture; the id goes in `EntityBatch::texture`.
+    pub fn upload_entity_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> u32 {
+        let tex = crate::gui::create_texture(device, queue, w, h, rgba);
+        let view = tex.create_view(&Default::default());
+        self.entity_textures.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("entity texture"),
+            layout: &self.entity_tex_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.entity_sampler) },
+            ],
+        }));
+        (self.entity_textures.len() - 1) as u32
     }
 
     fn offsets_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
@@ -654,6 +796,23 @@ impl WorldRenderer {
             }
         }
         self.line_count = (edges.len() / 6) as u32;
+        // Entities: one buffer for the frame, a draw per texture batch.
+        self.entity_draws.clear();
+        let total: usize = f.entities.iter().map(|b| b.vertices.len()).sum();
+        if total as u64 > self.entity_buf.size() {
+            self.entity_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("entity vertices"),
+                size: (total as u64).next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        let mut at = 0u64;
+        for b in f.entities.iter().filter(|b| !b.vertices.is_empty() && (b.texture as usize) < self.entity_textures.len()) {
+            queue.write_buffer(&self.entity_buf, at, &b.vertices);
+            self.entity_draws.push((b.texture, (at / 24) as u32, (b.vertices.len() / 24) as u32));
+            at += b.vertices.len() as u64;
+        }
         if !edges.is_empty() {
             queue.write_buffer(&self.line_buf, 0, &f32s_to_bytes(&edges));
         }
@@ -677,6 +836,14 @@ impl WorldRenderer {
         pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
         for layer in 0..3 {
             // The block outline goes after the opaque layers and before translucent, like vanilla.
+            if layer == 2 && !self.entity_draws.is_empty() {
+                pass.set_pipeline(&self.entity_pipeline);
+                pass.set_vertex_buffer(0, self.entity_buf.slice(..));
+                for &(tex, first, n) in &self.entity_draws {
+                    pass.set_bind_group(1, &self.entity_textures[tex as usize], &[]);
+                    pass.draw(first..first + n, 0..1);
+                }
+            }
             if layer == 2 && self.line_count > 0 {
                 pass.set_pipeline(&self.line_pipeline);
                 pass.set_bind_group(1, &self.offsets_group, &[0]);

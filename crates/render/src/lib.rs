@@ -9,7 +9,7 @@ mod panorama;
 mod world;
 
 pub use gui::{DrawList, TextureId, Vertex};
-pub use world::{SectionUpload, WorldFrame, WorldStats};
+pub use world::{EntityBatch, SectionUpload, WorldFrame, WorldStats};
 pub use panorama::Panorama;
 
 use std::future::Future;
@@ -108,6 +108,12 @@ impl Renderer {
         if let Some(w) = &mut self.world {
             w.upload(&self.gpu.device, &self.gpu.queue, s);
         }
+    }
+
+    /// Upload an entity texture (RGBA8) for `EntityBatch::texture`; `None` before `init_world`.
+    pub fn upload_entity_texture(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<u32> {
+        let world = self.world.as_mut()?;
+        Some(world.upload_entity_texture(&self.gpu.device, &self.gpu.queue, w, h, rgba))
     }
 
     pub fn remove_section(&mut self, key: (i32, i32, i32)) {

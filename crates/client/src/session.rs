@@ -93,6 +93,11 @@ pub enum Event {
     ContainerSlot(play::SetContainerSlot),
     /// The selected hotbar slot, 0..8.
     HeldSlot(i8),
+    EntitySpawned(play::SpawnEntity),
+    EntitiesRemoved(Vec<i32>),
+    EntityMoved(play::MoveEntity),
+    EntityTeleported(play::TeleportEntity),
+    EntityHeadTurned(play::RotateHead),
     /// Full Chunk Data and Update Light body (including the x/z header), for the world module.
     ChunkLoaded { x: i32, z: i32, body: Vec<u8> },
     ChunkUnloaded { x: i32, z: i32 },
@@ -593,6 +598,13 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         C::SetContainerContent(c) => ctx.emit(Event::Container(c)),
         C::SetContainerSlot(s) => ctx.emit(Event::ContainerSlot(s)),
         C::SetHeldItem(play::CSetHeldItem(slot)) => ctx.emit(Event::HeldSlot(slot)),
+        C::SpawnEntity(s) => ctx.emit(Event::EntitySpawned(s)),
+        C::RemoveEntities(play::RemoveEntities(ids)) => ctx.emit(Event::EntitiesRemoved(ids)),
+        C::MoveEntityPos(play::MoveEntityPos(m)) | C::MoveEntityPosRot(play::MoveEntityPosRot(m)) | C::MoveEntityRot(play::MoveEntityRot(m)) => {
+            ctx.emit(Event::EntityMoved(m))
+        }
+        C::TeleportEntity(t) => ctx.emit(Event::EntityTeleported(t)),
+        C::RotateHead(h) => ctx.emit(Event::EntityHeadTurned(h)),
         C::GameEvent(_)
         | C::UpdateAttributes(_)
         | C::BlockChangedAck(_)

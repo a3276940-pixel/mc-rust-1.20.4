@@ -230,6 +230,166 @@ impl Packet for CPlayerAbilities {
     }
 }
 
+/// Spawn Entity (players too, since 1.20.2). Angles are 1/256 of a turn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpawnEntity {
+    pub id: i32,
+    pub uuid: u128,
+    pub kind: i32,
+    pub pos: [f64; 3],
+    pub pitch: u8,
+    pub yaw: u8,
+    pub head_yaw: u8,
+    pub data: i32,
+    pub velocity: [i16; 3],
+}
+
+impl Packet for SpawnEntity {
+    const ID: i32 = 0x01;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.id).uuid(self.uuid).varint(self.kind).f64(self.pos[0]).f64(self.pos[1]).f64(self.pos[2]);
+        w.u8(self.pitch).u8(self.yaw).u8(self.head_yaw).varint(self.data);
+        w.i16(self.velocity[0]).i16(self.velocity[1]).i16(self.velocity[2]);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SpawnEntity {
+            id: r.varint()?,
+            uuid: r.uuid()?,
+            kind: r.varint()?,
+            pos: [r.f64()?, r.f64()?, r.f64()?],
+            pitch: r.u8()?,
+            yaw: r.u8()?,
+            head_yaw: r.u8()?,
+            data: r.varint()?,
+            velocity: [r.i16()?, r.i16()?, r.i16()?],
+        })
+    }
+}
+
+/// Remove Entities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveEntities(pub Vec<i32>);
+
+impl Packet for RemoveEntities {
+    const ID: i32 = 0x40;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.0.len() as i32);
+        for id in &self.0 {
+            w.varint(*id);
+        }
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let n = r.varint()?.clamp(0, 65536) as usize;
+        let mut ids = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            ids.push(r.varint()?);
+        }
+        Ok(RemoveEntities(ids))
+    }
+}
+
+/// Update Entity Position / Position and Rotation / Rotation: deltas in 1/4096 block, angles
+/// in 1/256 turn. `delta` is `None` for rotation-only updates and `rotation` for position-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveEntity {
+    pub id: i32,
+    pub delta: Option<[i16; 3]>,
+    pub rotation: Option<[u8; 2]>,
+    pub on_ground: bool,
+}
+
+fn decode_move(r: &mut Reader, pos: bool, rot: bool) -> Result<MoveEntity> {
+    let id = r.varint()?;
+    let delta = if pos { Some([r.i16()?, r.i16()?, r.i16()?]) } else { None };
+    let rotation = if rot { Some([r.u8()?, r.u8()?]) } else { None };
+    Ok(MoveEntity { id, delta, rotation, on_ground: r.bool()? })
+}
+
+fn encode_move(m: &MoveEntity, w: &mut Writer) {
+    w.varint(m.id);
+    if let Some(d) = m.delta {
+        w.i16(d[0]).i16(d[1]).i16(d[2]);
+    }
+    if let Some(a) = m.rotation {
+        w.u8(a[0]).u8(a[1]);
+    }
+    w.bool(m.on_ground);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveEntityPos(pub MoveEntity);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveEntityPosRot(pub MoveEntity);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveEntityRot(pub MoveEntity);
+
+impl Packet for MoveEntityPos {
+    const ID: i32 = 0x2C;
+    fn encode(&self, w: &mut Writer) {
+        encode_move(&self.0, w);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        decode_move(r, true, false).map(MoveEntityPos)
+    }
+}
+
+impl Packet for MoveEntityPosRot {
+    const ID: i32 = 0x2D;
+    fn encode(&self, w: &mut Writer) {
+        encode_move(&self.0, w);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        decode_move(r, true, true).map(MoveEntityPosRot)
+    }
+}
+
+impl Packet for MoveEntityRot {
+    const ID: i32 = 0x2E;
+    fn encode(&self, w: &mut Writer) {
+        encode_move(&self.0, w);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        decode_move(r, false, true).map(MoveEntityRot)
+    }
+}
+
+/// Teleport Entity: absolute position and rotation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeleportEntity {
+    pub id: i32,
+    pub pos: [f64; 3],
+    pub yaw: u8,
+    pub pitch: u8,
+    pub on_ground: bool,
+}
+
+impl Packet for TeleportEntity {
+    const ID: i32 = 0x6D;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.id).f64(self.pos[0]).f64(self.pos[1]).f64(self.pos[2]).u8(self.yaw).u8(self.pitch).bool(self.on_ground);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(TeleportEntity { id: r.varint()?, pos: [r.f64()?, r.f64()?, r.f64()?], yaw: r.u8()?, pitch: r.u8()?, on_ground: r.bool()? })
+    }
+}
+
+/// Set Head Rotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RotateHead {
+    pub id: i32,
+    pub head_yaw: u8,
+}
+
+impl Packet for RotateHead {
+    const ID: i32 = 0x46;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.id).u8(self.head_yaw);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(RotateHead { id: r.varint()?, head_yaw: r.u8()? })
+    }
+}
+
 /// An item stack as 1.20.4 sends it (empty slots are `None`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
@@ -665,6 +825,13 @@ packet_enum!(Clientbound {
     SetContainerContent(SetContainerContent),
     SetContainerSlot(SetContainerSlot),
     SetHeldItem(CSetHeldItem),
+    SpawnEntity(SpawnEntity),
+    RemoveEntities(RemoveEntities),
+    MoveEntityPos(MoveEntityPos),
+    MoveEntityPosRot(MoveEntityPosRot),
+    MoveEntityRot(MoveEntityRot),
+    TeleportEntity(TeleportEntity),
+    RotateHead(RotateHead),
 });
 
 impl Clientbound {
@@ -1000,6 +1167,14 @@ mod tests {
         round_trip(SetContainerContent { window: 0, state_id: 4, slots: vec![None, stone.clone(), named.clone()], carried: None });
         round_trip(SetContainerSlot { window: 0, state_id: 5, slot: 36, item: named });
         round_trip(CSetHeldItem(3));
+        round_trip(SpawnEntity { id: 7, uuid: 0x1234, kind: 117, pos: [1.5, 64.0, -3.25], pitch: 0, yaw: 64, head_yaw: 70, data: 0, velocity: [0, -100, 3] });
+        round_trip(RemoveEntities(vec![7, 300000]));
+        let m = MoveEntity { id: 7, delta: Some([4096, -2, 0]), rotation: Some([12, 250]), on_ground: true };
+        round_trip(MoveEntityPosRot(m));
+        round_trip(MoveEntityPos(MoveEntity { rotation: None, ..m }));
+        round_trip(MoveEntityRot(MoveEntity { delta: None, ..m }));
+        round_trip(TeleportEntity { id: 7, pos: [0.5, 70.0, 0.5], yaw: 128, pitch: 3, on_ground: false });
+        round_trip(RotateHead { id: 7, head_yaw: 200 });
         round_trip(CPlayerAbilities { flags: CPlayerAbilities::MAY_FLY | CPlayerAbilities::FLYING, flying_speed: 0.05, walking_speed: 0.1 });
         round_trip(SetEntityMotion { entity_id: 5, velocity: [-120, 3360, 0] });
         round_trip(UpdateAttributes {

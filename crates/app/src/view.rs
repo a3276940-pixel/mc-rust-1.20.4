@@ -194,6 +194,7 @@ pub fn world_frame(eye: [f64; 3], yaw: f32, pitch: f32, aspect: f32, render_dist
         fog_start: start,
         fog_end: end,
         outline: Vec::new(),
+        entities: Vec::new(),
     }
 }
 

@@ -2,6 +2,7 @@
 //! chunk-section meshing on worker threads. The GPU side lives in `mc-render`.
 
 pub mod atlas;
+pub mod entity;
 pub mod items;
 pub mod mesher;
 pub mod models;

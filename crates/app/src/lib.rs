@@ -2,6 +2,7 @@
 //! menus drawn from the user's jar, the server list, and the connection flow.
 //! Platform front-ends feed `Input`s and call `frame`; they never see screens or sessions.
 
+mod entities;
 pub mod gfx;
 mod interact;
 mod screens;
@@ -111,6 +112,7 @@ pub(crate) struct Game {
     pub selected: u8,
     selected_sent: u8,
     pub health: f32,
+    pub entities: entities::Entities,
 }
 
 impl Game {
@@ -163,6 +165,8 @@ pub struct App {
     assets: Arc<Assets>,
     /// Item icons by item id, rendered on first use.
     pub(crate) icons: std::collections::HashMap<i32, Option<Sprite>>,
+    /// Entity textures by path (under `textures/`), uploaded on first use.
+    entity_textures: std::collections::HashMap<String, Option<u32>>,
     pub(crate) platform: Arc<dyn Platform>,
     pub(crate) cfg: AppConfig,
     pub(crate) gfx: Gfx,
@@ -245,6 +249,7 @@ impl App {
         Ok(App {
             assets,
             icons: std::collections::HashMap::new(),
+            entity_textures: std::collections::HashMap::new(),
             platform,
             cfg,
             gfx,
@@ -504,6 +509,7 @@ impl App {
         self.tick_game(dt);
         self.prepare_icons(renderer);
         let mut d = DrawList::new(self.gui_w, self.gui_h);
+        let mut entity_meshes = None;
         if let Some(g) = self.game.as_ref().filter(|g| g.terrain_ready) {
             if matches!(self.screen, Screen::Game | Screen::Pause | Screen::Chat { .. }) {
                 if let Some(p) = &g.player {
@@ -523,9 +529,35 @@ impl App {
                             frame.outline = view::outline_boxes(&g.world, hit.pos, eye);
                         }
                     }
-                    d.world = Some(frame);
+                    let mut meshes: Vec<(String, Vec<u8>)> = Vec::new();
+                    g.entities.draw(&g.world, eye, k as f32, self.render_distance as f64 * 16.0, |texture, verts| {
+                        // SAFETY: EntityVertex is #[repr(C)] f32/u8 arrays (24 bytes) without padding.
+                        let bytes = unsafe { std::slice::from_raw_parts(verts.as_ptr() as *const u8, std::mem::size_of_val(verts)) };
+                        match meshes.iter_mut().find(|m| m.0 == texture) {
+                            Some(m) => m.1.extend_from_slice(bytes),
+                            None => meshes.push((texture.to_owned(), bytes.to_vec())),
+                        }
+                    });
+                    entity_meshes = Some((frame, meshes));
                 }
             }
+        }
+        // Entity textures load on first sight (needs the renderer, so after the borrow of the game).
+        if let Some((mut frame, meshes)) = entity_meshes {
+            for (path, vertices) in meshes {
+                let id = match self.entity_textures.get(&path) {
+                    Some(id) => *id,
+                    None => {
+                        let id = self.assets.texture(&path).and_then(|img| renderer.upload_entity_texture(img.width, img.height, &img.rgba));
+                        self.entity_textures.insert(path, id);
+                        id
+                    }
+                };
+                if let Some(texture) = id {
+                    frame.entities.push(mc_render::EntityBatch { texture, vertices });
+                }
+            }
+            d.world = Some(frame);
         }
         self.draw(&mut d);
         d
@@ -618,6 +650,7 @@ impl App {
             selected: 0,
             selected_sent: 0,
             health: 20.0,
+            entities: entities::Entities::default(),
         });
         self.screen = Screen::Connecting { status: self.tr("connect.connecting") };
     }
@@ -665,6 +698,7 @@ impl App {
                     g.game_mode = game_mode;
                     g.player = None;
                     g.interact.reset();
+                    g.entities.clear();
                     g.dimension = dimension;
                     g.dimension_type = dimension_type.clone();
                     self.view.reset(renderer);
@@ -680,6 +714,7 @@ impl App {
                     // A new LocalPlayer, as vanilla creates on respawn; the server positions it.
                     g.player = None;
                     g.interact.reset();
+                    g.entities.clear();
                     g.world.reset(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD));
                     g.terrain_ready = false;
                     self.view.reset(renderer);
@@ -755,6 +790,15 @@ impl App {
                         g.inventory[s.slot as usize] = s.item;
                     }
                 }
+                Event::EntitySpawned(s) => {
+                    if s.id != g.entity_id {
+                        g.entities.spawn(&s);
+                    }
+                }
+                Event::EntitiesRemoved(ids) => g.entities.remove(&ids),
+                Event::EntityMoved(m) => g.entities.moved(&m),
+                Event::EntityTeleported(t) => g.entities.teleported(&t),
+                Event::EntityHeadTurned(h) => g.entities.head(&h),
                 Event::HeldSlot(slot) => {
                     if (0..9).contains(&slot) {
                         g.selected = slot as u8;
@@ -876,6 +920,7 @@ impl App {
                     self.platform.log(Level::Warn, &format!("send failed: {e}"));
                 }
             }
+            g.entities.tick();
             let out = p.tick(&input, &g.world);
             let eye = p.eye_height();
             g.eye.1 = g.eye.0;
