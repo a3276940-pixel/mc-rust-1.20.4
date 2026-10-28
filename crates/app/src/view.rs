@@ -3,7 +3,7 @@
 
 use mc_assets::Assets;
 use mc_mesh::mesher::BiomeColors;
-use mc_mesh::{BlockModels, MeshJob, MeshWorkers, WorldVertex};
+use mc_mesh::{BlockModels, FaceQuad, MeshJob, MeshWorkers, QuadVertex};
 use mc_platform::{Level, Platform};
 use mc_render::{Renderer, SectionUpload, WorldFrame};
 use mc_world::{RegistryInfo, World};
@@ -31,8 +31,14 @@ pub struct WorldView {
     pub stats: MeshStats,
 }
 
-fn vertex_bytes(v: &[WorldVertex]) -> &[u8] {
-    // SAFETY: WorldVertex is #[repr(C)] plain data (u16/u8 arrays, 20 bytes, no padding).
+/// Mesh data types that are #[repr(C)] with no padding bytes.
+trait Plain: Copy {}
+impl Plain for FaceQuad {}
+impl Plain for QuadVertex {}
+
+/// Raw bytes of mesh data for upload.
+fn as_bytes<T: Plain>(v: &[T]) -> &[u8] {
+    // SAFETY: Plain types are #[repr(C)] with no padding, so every byte is initialised.
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }
 
@@ -119,10 +125,11 @@ impl WorldView {
             }
             self.stats.meshed += 1;
             self.stats.mesh_time += r.time;
-            let l = &r.mesh.layers;
+            let (f, q) = (&r.mesh.faces, &r.mesh.quads);
             renderer.upload_section(&SectionUpload {
                 key: r.mesh.key,
-                layers: [vertex_bytes(&l[0]), vertex_bytes(&l[1]), vertex_bytes(&l[2])],
+                faces: [as_bytes(&f[0]), as_bytes(&f[1])],
+                quads: [as_bytes(&q[0]), as_bytes(&q[1]), as_bytes(&q[2])],
             });
         }
         self.stats.pending_chunks = self.pending.len();

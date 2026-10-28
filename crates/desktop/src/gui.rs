@@ -191,11 +191,12 @@ fn screenshot(args: &Args, assets: &Assets, platform: Arc<dyn Platform>, out: &P
     platform.log(
         Level::Info,
         &format!(
-            "world: {} sections, {} drawn, {} quads drawn, {:.1} MiB vertex data",
+            "world: {} sections, {} drawn, {} quads drawn, {:.1} MiB mesh data in {:.1} MiB of GPU buffers",
             ws.sections,
             ws.drawn_sections,
             ws.drawn_quads,
-            ws.gpu_bytes as f64 / 1048576.0
+            ws.gpu_bytes as f64 / 1048576.0,
+            ws.gpu_capacity as f64 / 1048576.0
         ),
     );
     let t = Instant::now();

@@ -15,7 +15,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub use mesher::WorldVertex;
+pub use mesher::{FaceQuad, QuadVertex};
 
 /// Everything needed to mesh any block state.
 pub struct BlockModels {

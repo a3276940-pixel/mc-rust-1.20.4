@@ -106,7 +106,7 @@ impl Renderer {
 
     pub fn upload_section(&mut self, s: &SectionUpload) {
         if let Some(w) = &mut self.world {
-            w.upload(&self.gpu.device, s);
+            w.upload(&self.gpu.device, &self.gpu.queue, s);
         }
     }
 

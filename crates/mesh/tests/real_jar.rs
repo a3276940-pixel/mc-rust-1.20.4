@@ -54,6 +54,7 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     let colors = m.biome_colors(&vec![BiomeClimate::default(); 64]);
     let t = Instant::now();
     let mut quads = [0usize; 3];
+    let mut faces = [0usize; 2];
     let mut sections = 0;
     for sy in -4..20 {
         if world.section_empty(5, sy, -2) {
@@ -61,14 +62,26 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
         }
         let n = world.neighborhood(5, sy, -2).unwrap();
         let mesh = mesher::mesh_section(&m, &n, &colors, (5, sy, -2));
-        for (q, l) in quads.iter_mut().zip(&mesh.layers) {
+        for (q, l) in quads.iter_mut().zip(&mesh.quads) {
             assert_eq!(l.len() % 4, 0);
             *q += l.len() / 4;
+        }
+        for (f, l) in faces.iter_mut().zip(&mesh.faces) {
+            *f += l.len();
         }
         sections += 1;
     }
     let dt = t.elapsed();
-    eprintln!("meshed {sections} sections in {dt:?}: solid {} cutout {} translucent {} quads", quads[0], quads[1], quads[2]);
+    let bytes = faces.iter().sum::<usize>() * 12 + quads.iter().sum::<usize>() * 64;
+    eprintln!(
+        "meshed {sections} sections in {dt:?}: merged faces solid {} cutout {}; other quads solid {} cutout {} translucent {}; {} KiB",
+        faces[0],
+        faces[1],
+        quads[0],
+        quads[1],
+        quads[2],
+        bytes / 1024
+    );
     assert!(sections > 10);
-    assert!(quads[0] > 1000, "terrain has solid faces");
+    assert!(faces[0] > 1000, "terrain has solid faces");
 }

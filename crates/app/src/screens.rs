@@ -566,11 +566,12 @@ impl App {
             lines.push(format!("Chunks loaded: {} ({:.1} MiB)", game.world.len(), game.world.heap_bytes() as f64 / 1048576.0));
             let ws = &self.world_stats;
             lines.push(format!(
-                "Sections: {} drawn / {} meshed, {}k quads, {:.1} MiB GPU",
+                "Sections: {} drawn / {} meshed, {}k quads, {:.1} / {:.1} MiB GPU",
                 ws.drawn_sections,
                 ws.sections,
                 ws.drawn_quads / 1000,
-                ws.gpu_bytes as f64 / 1048576.0
+                ws.gpu_bytes as f64 / 1048576.0,
+                ws.gpu_capacity as f64 / 1048576.0
             ));
             let ms = &self.view.stats;
             let avg = ms.mesh_time.as_secs_f64() * 1000.0 / ms.meshed.max(1) as f64;

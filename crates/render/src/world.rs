@@ -1,7 +1,11 @@
 //! World pass: chunk-section meshes in three layers (solid, cutout, translucent), fog,
-//! frustum culling per section. Vertices are section-local; each draw gets the section's
-//! offset from the camera as an instance attribute, so precision doesn't degrade far from
-//! the origin.
+//! frustum culling per section.
+//!
+//! Section data lives in two pooled buffers instead of one buffer per section (Metal rounds
+//! every buffer up to a page): merged full faces as 12-byte records the vertex shader
+//! expands (drawn instanced, one instance per face), other quads as 16-byte vertices.
+//! Vertices are section-local; each draw gets the section's offset from the camera through a
+//! dynamic uniform, so precision doesn't degrade far from the origin.
 
 // Section keys and per-frame draw lists read clearer as tuples here.
 #![allow(clippy::type_complexity)]
@@ -10,6 +14,10 @@ use crate::gui::{f32s_to_bytes, nearest_sampler};
 use std::collections::HashMap;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Bytes per merged-face record and per other quad (4 vertices × 16 bytes).
+const FACE_BYTES: u64 = 12;
+const QUAD_BYTES: u64 = 64;
 
 /// Camera and fog for one frame. `view_proj` is camera-relative (camera at the origin).
 #[derive(Clone, Copy, Debug)]
@@ -21,27 +29,155 @@ pub struct WorldFrame {
     pub fog_end: f32,
 }
 
-/// Section mesh data handed to the renderer: 4 vertices per quad, 20 bytes each, per layer.
+/// Section mesh data handed to the renderer (`mc_mesh::SectionMesh` as bytes): merged faces
+/// for the solid and cutout layers, and other quads for all three layers.
 pub struct SectionUpload<'a> {
     pub key: (i32, i32, i32),
-    pub layers: [&'a [u8]; 3],
+    pub faces: [&'a [u8]; 2],
+    pub quads: [&'a [u8]; 3],
 }
 
+/// A section's ranges in the pools: (first unit, unit count).
+#[derive(Default)]
 struct GpuSection {
-    buffers: [Option<(wgpu::Buffer, u32)>; 3],
+    faces: [Option<(u32, u32)>; 2],
+    quads: [Option<(u32, u32)>; 3],
+}
+
+/// First-fit allocator over `0..cap` units.
+struct FreeList {
+    cap: u32,
+    /// Free ranges (start, len), sorted by start and coalesced.
+    free: Vec<(u32, u32)>,
+    used: u32,
+}
+
+impl FreeList {
+    fn new(cap: u32) -> FreeList {
+        FreeList { cap, free: vec![(0, cap)], used: 0 }
+    }
+
+    fn alloc(&mut self, n: u32) -> Option<u32> {
+        let k = self.free.iter().position(|&(_, len)| len >= n)?;
+        let (start, len) = self.free[k];
+        if len == n {
+            self.free.remove(k);
+        } else {
+            self.free[k] = (start + n, len - n);
+        }
+        self.used += n;
+        Some(start)
+    }
+
+    /// Extend the range to `cap` units.
+    fn grow(&mut self, cap: u32) {
+        let old = self.cap;
+        self.cap = cap;
+        self.release(old, cap - old);
+    }
+
+    fn free(&mut self, start: u32, n: u32) {
+        self.used -= n;
+        self.release(start, n);
+    }
+
+    fn release(&mut self, start: u32, n: u32) {
+        let k = self.free.partition_point(|&(s, _)| s < start);
+        self.free.insert(k, (start, n));
+        if k + 1 < self.free.len() && start + n == self.free[k + 1].0 {
+            self.free[k].1 += self.free[k + 1].1;
+            self.free.remove(k + 1);
+        }
+        if k > 0 && self.free[k - 1].0 + self.free[k - 1].1 == start {
+            self.free[k - 1].1 += self.free[k].1;
+            self.free.remove(k);
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = FreeList::new(self.cap);
+    }
+}
+
+/// One large GPU buffer shared by all sections, allocated in fixed-size units. Grows by
+/// doubling, copying the old contents on the GPU.
+struct Arena {
+    buf: wgpu::Buffer,
+    label: &'static str,
+    unit: u64,
+    list: FreeList,
+}
+
+impl Arena {
+    fn new(device: &wgpu::Device, label: &'static str, unit: u64, cap: u32) -> Arena {
+        Arena { buf: Self::buffer(device, label, unit * cap as u64), label, unit, list: FreeList::new(cap) }
+    }
+
+    fn buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, need: u32) {
+        let old = self.list.cap;
+        let cap = (old * 2).max(old + need);
+        let buf = Self::buffer(device, self.label, cap as u64 * self.unit);
+        // Pending queue writes to the old buffer land before this copy executes.
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(self.label) });
+        enc.copy_buffer_to_buffer(&self.buf, 0, &buf, 0, old as u64 * self.unit);
+        queue.submit([enc.finish()]);
+        self.list.grow(cap);
+        self.buf = buf;
+    }
+
+    /// Allocate and fill a range; `None` for empty data.
+    fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> Option<(u32, u32)> {
+        let n = (bytes.len() as u64 / self.unit) as u32;
+        if n == 0 {
+            return None;
+        }
+        let start = match self.list.alloc(n) {
+            Some(s) => s,
+            None => {
+                self.grow(device, queue, n);
+                self.list.alloc(n).expect("arena grown to fit")
+            }
+        };
+        queue.write_buffer(&self.buf, start as u64 * self.unit, bytes);
+        Some((start, n))
+    }
+
+    fn free(&mut self, (start, n): (u32, u32)) {
+        self.list.free(start, n);
+    }
+
+    fn bytes(&self) -> (usize, usize) {
+        ((self.list.used as u64 * self.unit) as usize, (self.list.cap as u64 * self.unit) as usize)
+    }
 }
 
 pub(crate) struct WorldRenderer {
-    pipelines: [wgpu::RenderPipeline; 3],
+    face_pipelines: [wgpu::RenderPipeline; 2],
+    quad_pipelines: [wgpu::RenderPipeline; 3],
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    offsets_layout: wgpu::BindGroupLayout,
+    offsets: wgpu::Buffer,
+    offsets_group: wgpu::BindGroup,
+    offset_stride: u64,
+    offset_slots: u64,
     sections: HashMap<(i32, i32, i32), GpuSection>,
+    face_arena: Arena,
+    quad_arena: Arena,
     index: wgpu::Buffer,
     index_quads: u32,
-    instances: wgpu::Buffer,
-    instance_cap: u64,
     depth: Option<(wgpu::TextureView, u32, u32)>,
     cell_uv: f32,
+    atlas_cols: f32,
     pub stats: WorldStats,
 }
 
@@ -50,19 +186,26 @@ pub struct WorldStats {
     pub sections: usize,
     pub drawn_sections: usize,
     pub drawn_quads: usize,
+    /// Bytes of section data in use, and allocated in the pools.
     pub gpu_bytes: usize,
+    pub gpu_capacity: usize,
 }
 
 const SHADER: &str = r#"
 struct U {
     view_proj: mat4x4<f32>,
     fog_color: vec4<f32>,
-    // fog start, fog end, atlas cell size, unused
+    // fog start, fog end, atlas cell size, atlas columns
     params: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+
+struct Section {
+    offset: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> section: Section;
 
 struct VO {
     @builtin(position) pos: vec4<f32>,
@@ -72,18 +215,70 @@ struct VO {
     @location(3) dist: f32,
 };
 
-@vertex
-fn vs(@location(0) p: vec4<u32>, @location(1) uv: vec2<u32>, @location(2) tile: vec2<u32>,
-      @location(3) color: vec4<f32>, @location(4) offset: vec3<f32>) -> VO {
-    let local = vec3<f32>(f32(p.x), f32(p.y), f32(p.z)) / 256.0 - vec3<f32>(8.0);
-    let world = local + offset;
+// Same as mc_mesh::mesher::brightness.
+fn brightness(level: u32) -> f32 {
+    let f = f32(min(level, 15u)) / 15.0;
+    let b = f / (4.0 - 3.0 * f) * 0.96 + 0.04;
+    let inv = 1.0 - b;
+    let boosted = 1.0 - inv * inv * inv * inv;
+    return clamp(mix(b, boosted, 0.5), 0.0, 1.0);
+}
+
+fn finish(local: vec3<f32>, uv: vec2<f32>, cell: u32, rgb: vec3<f32>, light: u32) -> VO {
+    let world = local + section.offset.xyz;
+    let cols = u32(u.params.w);
     var o: VO;
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
-    o.uv = vec2<f32>(f32(uv.x), f32(uv.y)) / 256.0;
-    o.tile = vec2<f32>(f32(tile.x), f32(tile.y)) * u.params.z;
-    o.color = color;
+    o.uv = uv;
+    o.tile = vec2<f32>(f32(cell % cols), f32(cell / cols)) * u.params.z;
+    o.color = vec4<f32>(rgb * brightness(max(light >> 4u, light & 15u)), 1.0);
     o.dist = length(world);
     return o;
+}
+
+// Other quads: mc_mesh::QuadVertex.
+@vertex
+fn vs_quad(@location(0) p: vec4<u32>, @location(1) uv: vec2<u32>, @location(2) c: vec4<u32>) -> VO {
+    let local = vec3<f32>(f32(p.x), f32(p.y), f32(p.z)) / 256.0 - vec3<f32>(8.0);
+    let rgb = vec3<f32>(f32(c.x), f32(c.y), f32(c.z)) / 255.0;
+    return finish(local, vec2<f32>(f32(uv.x), f32(uv.y)) / 256.0, p.w, rgb, c.w);
+}
+
+// Merged faces: mc_mesh::FaceQuad, one instance each, six vertices. Mirrors
+// mc_mesh::mesher::expand_face.
+@vertex
+fn vs_face(@builtin(vertex_index) vi: u32, @location(0) f: vec3<u32>) -> VO {
+    let w0 = f.x;
+    let dir = (w0 >> 20u) & 7u;
+    // Per direction (down, up, north, south, west, east): face axis, corner table
+    // (mesher::FACE_CORNERS) and the default UV layout (u axis, u flipped, v axis, v flipped).
+    var axis = array<u32, 6>(1u, 1u, 2u, 2u, 0u, 0u);
+    var corners = array<u32, 6>(2628u, 2034u, 1035u, 3942u, 3330u, 1647u);
+    var uaxis = array<u32, 6>(0u, 0u, 0u, 0u, 2u, 2u);
+    var uflip = array<bool, 6>(false, false, true, false, false, true);
+    var vaxis = array<u32, 6>(2u, 2u, 1u, 1u, 1u, 1u);
+    var vflip = array<bool, 6>(true, false, true, true, true, true);
+    let a = axis[dir];
+    // The two other axes in order: x before y before z.
+    let ba = select(0u, 1u, a == 0u);
+    let ca = select(2u, 1u, a == 2u);
+    var lo = vec3<f32>(f32(w0 & 15u), f32((w0 >> 4u) & 15u), f32((w0 >> 8u) & 15u));
+    var hi = lo;
+    hi[ba] = hi[ba] + f32(((w0 >> 12u) & 15u) + 1u);
+    hi[ca] = hi[ca] + f32(((w0 >> 16u) & 15u) + 1u);
+    let plane = lo[a] + select(0.0, 1.0, (dir & 1u) == 1u);
+    lo[a] = plane;
+    hi[a] = plane;
+    // Two triangles: corners 0 1 2 and 0 2 3.
+    let corner = (0x320210u >> (vi * 4u)) & 15u;
+    let bits = (corners[dir] >> (3u * corner)) & 7u;
+    let p = select(lo, hi, vec3<bool>((bits & 1u) != 0u, (bits & 2u) != 0u, (bits & 4u) != 0u));
+    let ua = uaxis[dir];
+    let va = vaxis[dir];
+    let tu = select(p[ua] - lo[ua], hi[ua] - p[ua], uflip[dir]);
+    let tv = select(p[va] - lo[va], hi[va] - p[va], vflip[dir]);
+    let rgb = vec3<f32>(f32((f.y >> 16u) & 255u), f32((f.y >> 8u) & 255u), f32(f.y & 255u)) / 255.0;
+    return finish(p, vec2<f32>(tu, tv), f.z, rgb, w0 >> 24u);
 }
 
 fn sample(i: VO) -> vec4<f32> {
@@ -152,6 +347,19 @@ impl WorldRenderer {
                 },
             ],
         });
+        let offsets_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("section offsets"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(16),
+                },
+                count: None,
+            }],
+        });
         let tex = crate::gui::create_texture(device, queue, atlas.0, atlas.1, atlas.2);
         let view = tex.create_view(&Default::default());
         let sampler = nearest_sampler(device, wgpu::AddressMode::ClampToEdge);
@@ -172,31 +380,24 @@ impl WorldRenderer {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world"),
-            bind_group_layouts: &[&layout_bg],
+            bind_group_layouts: &[&layout_bg, &offsets_layout],
             push_constant_ranges: &[],
         });
-        let vertex_layouts = [
-            wgpu::VertexBufferLayout {
-                array_stride: 20,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Uint16x2, 2 => Uint16x2, 3 => Unorm8x4],
-            },
-            wgpu::VertexBufferLayout {
-                array_stride: 12,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &wgpu::vertex_attr_array![4 => Float32x3],
-            },
-        ];
-        let make = |fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cull: Option<wgpu::Face>| {
+        let quad_layout = [wgpu::VertexBufferLayout {
+            array_stride: QUAD_BYTES / 4,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Uint16x2, 2 => Uint8x4],
+        }];
+        let face_layout = [wgpu::VertexBufferLayout {
+            array_stride: FACE_BYTES,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
+        }];
+        let make = |vs: &str, buffers: &[wgpu::VertexBufferLayout], fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &vertex_layouts,
-                },
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
                 primitive: wgpu::PrimitiveState { cull_mode: cull, front_face: wgpu::FrontFace::Ccw, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
@@ -216,73 +417,109 @@ impl WorldRenderer {
                 cache: None,
             })
         };
-        let pipelines = [
-            make("fs_solid", None, true, Some(wgpu::Face::Back)),
-            // Cutout geometry (plants, leaves) is often single-sided in models; draw both sides.
-            make("fs_cutout", None, true, None),
-            make("fs_translucent", Some(wgpu::BlendState::ALPHA_BLENDING), false, None),
+        // Cutout geometry (plants, leaves) is often single-sided in models; draw both sides.
+        let face_pipelines = [
+            make("vs_face", &face_layout, "fs_solid", None, true, Some(wgpu::Face::Back)),
+            make("vs_face", &face_layout, "fs_cutout", None, true, None),
         ];
-        let (index, index_quads) = quad_indices(device, 1 << 16);
-        let instance_cap = 4096 * 12;
-        let instances = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("section offsets"),
-            size: instance_cap,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let quad_pipelines = [
+            make("vs_quad", &quad_layout, "fs_solid", None, true, Some(wgpu::Face::Back)),
+            make("vs_quad", &quad_layout, "fs_cutout", None, true, None),
+            make("vs_quad", &quad_layout, "fs_translucent", Some(wgpu::BlendState::ALPHA_BLENDING), false, None),
+        ];
+        let (index, index_quads) = quad_indices(device, 1 << 12);
+        let align = device.limits().min_uniform_buffer_offset_alignment as u64;
+        let offset_stride = 16u64.div_ceil(align) * align;
+        let offset_slots = 1024;
+        let offsets = Self::offsets_buffer(device, offset_stride * offset_slots);
+        let offsets_group = Self::offsets_group(device, &offsets_layout, &offsets);
         WorldRenderer {
-            pipelines,
+            face_pipelines,
+            quad_pipelines,
             uniform,
             bind_group,
+            offsets_layout,
+            offsets,
+            offsets_group,
+            offset_stride,
+            offset_slots,
             sections: HashMap::new(),
+            // 3 MiB and 4 MiB to start; they double as the world fills in.
+            face_arena: Arena::new(device, "section faces", FACE_BYTES, 1 << 18),
+            quad_arena: Arena::new(device, "section quads", QUAD_BYTES, 1 << 16),
             index,
             index_quads,
-            instances,
-            instance_cap,
             depth: None,
             cell_uv: cell_px as f32 / atlas.0 as f32,
+            atlas_cols: (atlas.0 / cell_px) as f32,
             stats: WorldStats::default(),
         }
     }
 
-    pub fn upload(&mut self, device: &wgpu::Device, s: &SectionUpload) {
-        let mut max_quads = 0;
-        let buffers = s.layers.map(|bytes| {
-            if bytes.is_empty() {
-                return None;
-            }
-            let quads = (bytes.len() / 80) as u32;
-            max_quads = max_quads.max(quads);
-            let buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("section"),
-                size: bytes.len() as u64,
-                usage: wgpu::BufferUsages::VERTEX,
-                mapped_at_creation: true,
-            });
-            buf.slice(..).get_mapped_range_mut().copy_from_slice(bytes);
-            buf.unmap();
-            Some((buf, quads))
-        });
+    fn offsets_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("section offsets"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn offsets_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buf: &wgpu::Buffer) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("section offsets"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(16) }),
+            }],
+        })
+    }
+
+    pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: &SectionUpload) {
+        self.remove_section(s.key);
+        let mut g = GpuSection::default();
+        for (slot, bytes) in g.faces.iter_mut().zip(s.faces) {
+            *slot = self.face_arena.put(device, queue, bytes);
+        }
+        for (slot, bytes) in g.quads.iter_mut().zip(s.quads) {
+            *slot = self.quad_arena.put(device, queue, bytes);
+        }
+        let max_quads = g.quads.iter().flatten().map(|r| r.1).max().unwrap_or(0);
         if max_quads > self.index_quads {
             (self.index, self.index_quads) = quad_indices(device, max_quads.next_power_of_two());
         }
-        if buffers.iter().all(Option::is_none) {
-            self.sections.remove(&s.key);
-        } else {
-            self.sections.insert(s.key, GpuSection { buffers });
+        if g.faces.iter().chain(&g.quads).any(Option::is_some) {
+            self.sections.insert(s.key, g);
+        }
+    }
+
+    fn free(&mut self, g: GpuSection) {
+        for r in g.faces.into_iter().flatten() {
+            self.face_arena.free(r);
+        }
+        for r in g.quads.into_iter().flatten() {
+            self.quad_arena.free(r);
         }
     }
 
     pub fn remove_chunk(&mut self, cx: i32, cz: i32) {
-        self.sections.retain(|k, _| !(k.0 == cx && k.2 == cz));
+        let keys: Vec<_> = self.sections.keys().filter(|k| k.0 == cx && k.2 == cz).copied().collect();
+        for k in keys {
+            self.remove_section(k);
+        }
     }
 
     pub fn remove_section(&mut self, key: (i32, i32, i32)) {
-        self.sections.remove(&key);
+        if let Some(g) = self.sections.remove(&key) {
+            self.free(g);
+        }
     }
 
     pub fn clear(&mut self) {
         self.sections.clear();
+        self.face_arena.list.clear();
+        self.quad_arena.list.clear();
     }
 
     pub fn ensure_depth(&mut self, device: &wgpu::Device, w: u32, h: u32) {
@@ -305,12 +542,13 @@ impl WorldRenderer {
         self.depth.as_ref().map(|d| &d.0)
     }
 
-    /// Cull, sort and write per-frame data. Returns the draw order (section key, instance index).
+    /// Cull, sort and write per-frame data. Returns the draw order back to front as
+    /// (section key, dynamic offset of its camera-relative position).
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &WorldFrame) -> Vec<((i32, i32, i32), u32)> {
         let mut u = Vec::with_capacity(24);
         u.extend(f.view_proj.iter().flatten());
         u.extend([f.fog_color[0], f.fog_color[1], f.fog_color[2], 1.0]);
-        u.extend([f.fog_start, f.fog_end, self.cell_uv, 0.0]);
+        u.extend([f.fog_start, f.fog_end, self.cell_uv, self.atlas_cols]);
         queue.write_buffer(&self.uniform, 0, &f32s_to_bytes(&u));
 
         let planes = frustum_planes(&f.view_proj);
@@ -332,47 +570,65 @@ impl WorldRenderer {
                 Some((k, o, dist2))
             })
             .collect();
-        // Back to front (translucent needs it; opaque pays nothing for it).
+        // Back to front (translucent needs it; opaque layers draw in reverse).
         visible.sort_by(|a, b| b.2.total_cmp(&a.2));
-        let bytes = (visible.len() * 12) as u64;
-        if bytes > self.instance_cap {
-            self.instance_cap = bytes.next_power_of_two();
-            self.instances = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("section offsets"),
-                size: self.instance_cap,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+        if visible.len() as u64 > self.offset_slots {
+            self.offset_slots = (visible.len() as u64).next_power_of_two();
+            self.offsets = Self::offsets_buffer(device, self.offset_stride * self.offset_slots);
+            self.offsets_group = Self::offsets_group(device, &self.offsets_layout, &self.offsets);
         }
-        let data: Vec<f32> = visible.iter().flat_map(|v| v.1).collect();
-        if !data.is_empty() {
-            queue.write_buffer(&self.instances, 0, &f32s_to_bytes(&data));
+        if !visible.is_empty() {
+            let stride = self.offset_stride as usize;
+            let mut data = vec![0u8; visible.len() * stride];
+            for (v, slot) in visible.iter().zip(data.chunks_exact_mut(stride)) {
+                slot[..12].copy_from_slice(&f32s_to_bytes(&v.1));
+            }
+            queue.write_buffer(&self.offsets, 0, &data);
         }
         self.stats.sections = self.sections.len();
         self.stats.drawn_sections = visible.len();
-        self.stats.gpu_bytes = self.sections.values().flat_map(|s| s.buffers.iter().flatten()).map(|(_, q)| *q as usize * 80).sum();
+        let (fu, fc) = self.face_arena.bytes();
+        let (qu, qc) = self.quad_arena.bytes();
+        self.stats.gpu_bytes = fu + qu;
+        self.stats.gpu_capacity = fc + qc;
         self.stats.drawn_quads = visible
             .iter()
             .filter_map(|v| self.sections.get(&v.0))
-            .flat_map(|s| s.buffers.iter().flatten())
-            .map(|(_, q)| *q as usize)
+            .flat_map(|s| s.faces.iter().chain(&s.quads).flatten())
+            .map(|r| r.1 as usize)
             .sum();
-        visible.iter().enumerate().map(|(i, v)| (v.0, i as u32)).collect()
+        visible.iter().enumerate().map(|(i, v)| (v.0, (i as u64 * self.offset_stride) as u32)).collect()
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, order: &[((i32, i32, i32), u32)]) {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
-        pass.set_vertex_buffer(1, self.instances.slice(..));
         for layer in 0..3 {
-            pass.set_pipeline(&self.pipelines[layer]);
             // Opaque layers front to back helps early depth rejection; translucent back to front.
-            let iter: Box<dyn Iterator<Item = &((i32, i32, i32), u32)>> =
-                if layer == 2 { Box::new(order.iter()) } else { Box::new(order.iter().rev()) };
-            for (key, inst) in iter {
-                if let Some((buf, n)) = self.sections.get(key).and_then(|s| s.buffers[layer].as_ref()) {
-                    pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw_indexed(0..n * 6, 0, *inst..*inst + 1);
+            let sections = || -> Box<dyn Iterator<Item = (&GpuSection, u32)>> {
+                let it = order.iter().filter_map(|(k, off)| self.sections.get(k).map(|s| (s, *off)));
+                if layer == 2 {
+                    Box::new(it)
+                } else {
+                    Box::new(it.rev())
+                }
+            };
+            if layer < 2 {
+                pass.set_pipeline(&self.face_pipelines[layer]);
+                pass.set_vertex_buffer(0, self.face_arena.buf.slice(..));
+                for (s, off) in sections() {
+                    if let Some((start, n)) = s.faces[layer] {
+                        pass.set_bind_group(1, &self.offsets_group, &[off]);
+                        pass.draw(0..6, start..start + n);
+                    }
+                }
+            }
+            pass.set_pipeline(&self.quad_pipelines[layer]);
+            pass.set_vertex_buffer(0, self.quad_arena.buf.slice(..));
+            for (s, off) in sections() {
+                if let Some((start, n)) = s.quads[layer] {
+                    pass.set_bind_group(1, &self.offsets_group, &[off]);
+                    pass.draw_indexed(0..n * 6, (start * 4) as i32, 0..1);
                 }
             }
         }
@@ -433,5 +689,26 @@ mod tests {
         assert!(!aabb_visible(&p, [-1.0, -1.0, 18.0], [1.0, 1.0, 20.0]), "behind");
         assert!(!aabb_visible(&p, [200.0, -1.0, -20.0], [210.0, 1.0, -18.0]), "far right");
         assert!(aabb_visible(&p, [-8.0, -8.0, -8.0], [8.0, 8.0, 8.0]), "around the camera");
+    }
+
+    #[test]
+    fn free_list_reuses_and_coalesces() {
+        let mut l = FreeList::new(100);
+        let a = l.alloc(30).unwrap();
+        let b = l.alloc(30).unwrap();
+        let c = l.alloc(30).unwrap();
+        assert_eq!((a, b, c), (0, 30, 60));
+        assert_eq!(l.alloc(20), None, "only 10 left");
+        l.free(b, 30);
+        assert_eq!(l.alloc(20), Some(30), "first fit reuses the hole");
+        l.free(30, 20);
+        l.free(a, 30);
+        l.free(c, 30);
+        assert_eq!(l.free, vec![(0, 100)], "neighbours merge back into one range");
+        assert_eq!(l.used, 0);
+        l.alloc(100).unwrap();
+        l.grow(250);
+        assert_eq!(l.alloc(150), Some(100));
+        assert_eq!(l.used, 250);
     }
 }
