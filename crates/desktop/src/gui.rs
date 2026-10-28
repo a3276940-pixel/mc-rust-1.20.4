@@ -5,7 +5,7 @@
 //!
 //! Script coordinates are GUI pixels. Screenshot mode renders offscreen; no window opens.
 //! Movement steps: `keydown w|a|s|d|space|shift|ctrl`, `keyup ...`, `look DX DY` (mouse
-//! pixels), `press|release attack|use` (mouse buttons), `log` (print the player state).
+//! pixels), `face YAW PITCH` (absolute), `press|release attack|use` (mouse buttons), `log` (print the player state).
 //!
 //! In the window, WASD (by physical key position, so any keyboard layout works), space,
 //! shift and ctrl move; the mouse is captured in game; F3 toggles the debug overlay.
@@ -94,9 +94,9 @@ fn open_assets(a: &Args) -> Assets {
 fn main() {
     let args = parse_args();
     let platform: Arc<dyn Platform> = Arc::new(Log(Instant::now()));
-    let assets = open_assets(&args);
+    let assets = Arc::new(open_assets(&args));
     if let Some(out) = args.screenshot.clone() {
-        screenshot(&args, &assets, platform, &out);
+        screenshot(&args, assets, platform, &out);
         return;
     }
     let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
@@ -130,6 +130,7 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
             app.input(Input::GameKey { key, down: parts[0] == "keydown" });
         }
         ["press" | "release", b @ ("attack" | "use")] => app.input(Input::MouseButton { right: *b == "use", down: parts[0] == "press" }),
+        ["face", yaw, pitch] => app.set_rotation(yaw.parse().unwrap_or(0.0), pitch.parse().unwrap_or(0.0)),
         ["look", dx, dy] => app.input(Input::MouseLook { dx: dx.parse().unwrap_or(0.0), dy: dy.parse().unwrap_or(0.0) }),
         ["log"] => eprintln!("{}", app.debug_player().unwrap_or_else(|| "no player".into())),
         ["type", ..] => app.input(Input::Text(step.trim_start()[4..].trim_start().to_owned())),
@@ -143,6 +144,7 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
                 "down" => Key::Down,
                 "chat" => Key::Chat,
                 "f3" => Key::Debug,
+                n if n.len() == 1 && ("1"..="9").contains(&n) => Key::Hotbar(n.parse::<u8>().unwrap() - 1),
                 other => fail(&format!("unknown key {other}")),
             };
             app.input(Input::Key(key));
@@ -153,12 +155,12 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
     Duration::ZERO
 }
 
-fn screenshot(args: &Args, assets: &Assets, platform: Arc<dyn Platform>, out: &PathBuf) {
+fn screenshot(args: &Args, assets: Arc<Assets>, platform: Arc<dyn Platform>, out: &PathBuf) {
     let gpu = Arc::new(Gpu::new(Gpu::default_instance(), None).unwrap_or_else(|e| fail(&e)));
     platform.log(Level::Info, &format!("GPU: {}", gpu.adapter_name()));
     let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
     let cfg = AppConfig { data_dir: args.data.clone(), allow_quit: true, touch: false };
-    let mut app = App::new(assets, &mut renderer, platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
+    let mut app = App::new(assets.clone(), &mut renderer, platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
     let (w, h) = args.size;
     let scale = mc_app::gui_scale(w, h) as f32;
     // Every frame is rendered offscreen, as in the window, so GPU statistics and timings are real.
@@ -236,7 +238,7 @@ struct State {
 
 struct Gui {
     args: Args,
-    assets: Assets,
+    assets: Arc<Assets>,
     platform: Arc<dyn Platform>,
     state: Option<State>,
 }
@@ -268,7 +270,7 @@ impl ApplicationHandler for Gui {
         surface.configure(&gpu.device, &config);
         let mut renderer = Renderer::new(gpu, format);
         let cfg = AppConfig { data_dir: self.args.data.clone(), allow_quit: true, touch: false };
-        let app = App::new(&self.assets, &mut renderer, self.platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
+        let app = App::new(self.assets.clone(), &mut renderer, self.platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
         self.state = Some(State {
             window,
             surface,
@@ -302,6 +304,15 @@ impl ApplicationHandler for Gui {
             WindowEvent::Focused(false) => {
                 for k in [GameKey::Forward, GameKey::Back, GameKey::Left, GameKey::Right, GameKey::Jump, GameKey::Sneak, GameKey::Sprint] {
                     s.app.input(Input::GameKey { key: k, down: false });
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !s.app.wants_text_input() && matches!(event.physical_key, PhysicalKey::Code(c) if hotbar_key(c).is_some()) =>
+            {
+                if let PhysicalKey::Code(c) = event.physical_key {
+                    if let Some(n) = hotbar_key(c) {
+                        s.app.input(Input::Key(Key::Hotbar(n)));
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if !s.app.wants_text_input() && matches!(event.physical_key, PhysicalKey::Code(c) if game_key_code(c).is_some()) => {
@@ -432,4 +443,20 @@ fn game_key_code(code: KeyCode) -> Option<GameKey> {
         KeyCode::ControlLeft => GameKey::Sprint,
         _ => return None,
     })
+}
+
+/// Number keys 1-9 select hotbar slots 0-8.
+fn hotbar_key(code: KeyCode) -> Option<u8> {
+    let keys = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+    ];
+    keys.iter().position(|k| *k == code).map(|i| i as u8)
 }

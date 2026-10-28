@@ -88,6 +88,11 @@ pub enum Event {
     Attributes(Vec<play::AttributeSnapshot>),
     /// Velocity set by the server for the player's own entity, in blocks per tick.
     Velocity([f64; 3]),
+    /// All slots of a window (0 = the player's inventory).
+    Container(play::SetContainerContent),
+    ContainerSlot(play::SetContainerSlot),
+    /// The selected hotbar slot, 0..8.
+    HeldSlot(i8),
     /// Full Chunk Data and Update Light body (including the x/z header), for the world module.
     ChunkLoaded { x: i32, z: i32, body: Vec<u8> },
     ChunkUnloaded { x: i32, z: i32 },
@@ -585,6 +590,9 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         C::SetEntityMotion(m) if m.entity_id == ctx.entity_id => {
             ctx.emit(Event::Velocity(m.velocity.map(|v| v as f64 / 8000.0)));
         }
+        C::SetContainerContent(c) => ctx.emit(Event::Container(c)),
+        C::SetContainerSlot(s) => ctx.emit(Event::ContainerSlot(s)),
+        C::SetHeldItem(play::CSetHeldItem(slot)) => ctx.emit(Event::HeldSlot(slot)),
         C::GameEvent(_)
         | C::UpdateAttributes(_)
         | C::BlockChangedAck(_)

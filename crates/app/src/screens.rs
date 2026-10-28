@@ -553,6 +553,7 @@ impl App {
             g.blit_sprite(d, c, ((w - c.w) / 2.0).floor(), ((h - c.h) / 2.0).floor(), c.w, c.h);
         }
         if let Some(game) = &self.game {
+            self.draw_hud(d, game);
             if self.cfg.touch && matches!(self.screen, Screen::Game) {
                 self.draw_touch_controls(d);
             }
@@ -564,6 +565,54 @@ impl App {
         if matches!(self.screen, Screen::Pause) {
             g.gradient(d, 0.0, 0.0, w, h, 0xC0101010, 0xD0101010);
             g.text_centered(d, &self.tr("menu.game"), (w / 2.0).floor(), 40.0, 0xFFFFFF);
+        }
+    }
+
+    /// Hotbar, hearts, food and the experience bar in vanilla's layout (`Gui.renderItemHotbar`,
+    /// `renderPlayerHealth`). Spectators get none; creative players only the hotbar.
+    fn draw_hud(&self, d: &mut DrawList, game: &crate::Game) {
+        let g = &self.gfx;
+        if game.game_mode == 3 {
+            return;
+        }
+        let (w, h) = (self.gui_w, self.gui_h);
+        let cx = (w / 2.0).floor();
+        g.blit(d, "gui/sprites/hud/hotbar", cx - 91.0, h - 22.0, 182.0, 22.0);
+        g.blit(d, "gui/sprites/hud/hotbar_selection", cx - 91.0 - 1.0 + game.selected as f32 * 20.0, h - 23.0, 24.0, 23.0);
+        for (i, slot) in game.inventory[36..45].iter().enumerate() {
+            let Some(stack) = slot else { continue };
+            let (x, y) = (cx - 88.0 + i as f32 * 20.0, h - 19.0);
+            if let Some(Some(icon)) = self.icons.get(&stack.item) {
+                g.blit_sprite(d, *icon, x, y, 16.0, 16.0);
+            }
+            if stack.count > 1 {
+                let s = stack.count.to_string();
+                g.text(d, &s, x + 17.0 - g.width(&s), y + 9.0, 0xFFFFFF);
+            }
+        }
+        if game.game_mode == 1 {
+            return;
+        }
+        g.blit(d, "gui/sprites/hud/experience_bar_background", cx - 91.0, h - 29.0, 182.0, 5.0);
+        let y = h - 39.0;
+        let health = game.health.ceil() as i32;
+        for i in 0..10 {
+            let x = cx - 91.0 + i as f32 * 8.0;
+            g.blit(d, "gui/sprites/hud/heart/container", x, y, 9.0, 9.0);
+            if i * 2 + 1 < health {
+                g.blit(d, "gui/sprites/hud/heart/full", x, y, 9.0, 9.0);
+            } else if i * 2 + 1 == health {
+                g.blit(d, "gui/sprites/hud/heart/half", x, y, 9.0, 9.0);
+            }
+        }
+        for i in 0..10 {
+            let x = cx + 91.0 - i as f32 * 8.0 - 9.0;
+            g.blit(d, "gui/sprites/hud/food_empty", x, y, 9.0, 9.0);
+            if i * 2 + 1 < game.food {
+                g.blit(d, "gui/sprites/hud/food_full", x, y, 9.0, 9.0);
+            } else if i * 2 + 1 == game.food {
+                g.blit(d, "gui/sprites/hud/food_half", x, y, 9.0, 9.0);
+            }
         }
     }
 

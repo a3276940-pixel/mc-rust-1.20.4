@@ -85,3 +85,17 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     assert!(sections > 10);
     assert!(faces[0] > 1000, "terrain has solid faces");
 }
+
+#[test]
+fn item_icons() {
+    let Some(jar) = mc_assets::default_jar_path() else { return };
+    let assets = Assets::open(&jar, None).unwrap();
+    let out = std::env::temp_dir().join("mcrs-icons");
+    std::fs::create_dir_all(&out).unwrap();
+    for item in ["stone", "grass_block", "oak_planks", "oak_stairs", "oak_fence", "glass", "apple", "diamond_sword", "leather_helmet", "oak_leaves", "chest", "torch", "crafting_table", "furnace"] {
+        let icon = mc_mesh::items::item_icon(&assets, item).unwrap_or_else(|| panic!("no icon for {item}"));
+        assert!(icon.rgba.chunks(4).any(|p| p[3] > 0), "{item} icon is empty");
+        std::fs::write(out.join(format!("{item}.png")), mc_assets::png::encode(&icon)).unwrap();
+    }
+    eprintln!("icons written to {}", out.display());
+}

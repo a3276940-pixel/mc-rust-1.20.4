@@ -43,6 +43,8 @@ pub enum Key {
     Chat,
     /// Toggles the debug overlay (F3).
     Debug,
+    /// Selects a hotbar slot, 0..8 (number keys 1-9).
+    Hotbar(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,12 +99,18 @@ pub(crate) struct Game {
     pub player: Option<Player>,
     pub game_mode: u8,
     abilities: Option<play::CPlayerAbilities>,
-    food: i32,
+    pub food: i32,
     /// Unspent frame time towards the next 50 ms tick.
     tick_acc: f32,
     /// Smoothed camera eye height (vanilla `Camera.eyeHeight`), this and last tick.
     eye: (f32, f32),
     pub interact: interact::Interaction,
+    /// The player's inventory window (46 slots: crafting, armor, main, hotbar 36..45, offhand).
+    pub inventory: Vec<Option<play::Slot>>,
+    /// Selected hotbar slot and the one the server was last told about.
+    pub selected: u8,
+    selected_sent: u8,
+    pub health: f32,
 }
 
 impl Game {
@@ -151,6 +159,10 @@ impl Game {
 }
 
 pub struct App {
+    /// The user's jar, kept for lazily loaded resources (item icons).
+    assets: Arc<Assets>,
+    /// Item icons by item id, rendered on first use.
+    pub(crate) icons: std::collections::HashMap<i32, Option<Sprite>>,
     pub(crate) platform: Arc<dyn Platform>,
     pub(crate) cfg: AppConfig,
     pub(crate) gfx: Gfx,
@@ -211,11 +223,11 @@ pub fn gui_scale(w: u32, h: u32) -> u32 {
 }
 
 impl App {
-    pub fn new(assets: &Assets, renderer: &mut Renderer, platform: Arc<dyn Platform>, cfg: AppConfig) -> Result<App, String> {
-        let gfx = Gfx::load(assets, renderer)?;
+    pub fn new(assets: Arc<Assets>, renderer: &mut Renderer, platform: Arc<dyn Platform>, cfg: AppConfig) -> Result<App, String> {
+        let gfx = Gfx::load(&assets, renderer)?;
         let lang = Arc::new(assets.lang()?);
-        let has_panorama = load_panorama(assets, renderer);
-        let view = WorldView::new(assets, renderer, &*platform);
+        let has_panorama = load_panorama(&assets, renderer);
+        let view = WorldView::new(&assets, renderer, &*platform);
         let splashes = assets.splashes();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
         let splash = splashes.get(seed % splashes.len().max(1)).cloned().unwrap_or_default();
@@ -231,6 +243,8 @@ impl App {
             .clamp(2, 32);
         platform.log(Level::Info, &format!("loaded assets; {} saved servers; panorama: {has_panorama}", servers.len()));
         Ok(App {
+            assets,
+            icons: std::collections::HashMap::new(),
             platform,
             cfg,
             gfx,
@@ -305,14 +319,30 @@ impl App {
                     self.platform.log(Level::Info, &format!("tap {} at {x:.0},{y:.0} px = {gx:.1},{gy:.1} gui (scale {})", self.taps, self.scale));
                 }
                 self.mouse = Some((gx, gy));
-                if matches!(self.screen, Screen::Game) && !self.button_at(gx, gy) {
+                if let Some(slot) = self.hotbar_slot_at(gx, gy).filter(|_| matches!(self.screen, Screen::Game)) {
+                    if let Some(g) = &mut self.game {
+                        g.selected = slot;
+                    }
+                } else if matches!(self.screen, Screen::Game) && !self.button_at(gx, gy) {
                     self.look_drag = Some((gx, gy));
                 } else {
                     self.click(gx, gy);
                 }
             }
             Input::PointerUp { .. } => self.look_drag = None,
+            Input::Scroll { lines } if matches!(self.screen, Screen::Game) => {
+                // Inventory.swapPaint: wheel up selects the slot to the left.
+                if let Some(g) = &mut self.game {
+                    let d = if lines > 0.0 { -1 } else if lines < 0.0 { 1 } else { 0 };
+                    g.selected = (g.selected as i32 + d).rem_euclid(9) as u8;
+                }
+            }
             Input::Scroll { lines } => self.scroll(lines),
+            Input::Key(Key::Hotbar(n)) => {
+                if let (Some(g), true) = (&mut self.game, matches!(self.screen, Screen::Game)) {
+                    g.selected = n.min(8);
+                }
+            }
             Input::Text(t) => self.text(&t),
             Input::Key(Key::Debug) => self.show_debug = !self.show_debug,
             Input::Key(k) => self.key(k),
@@ -345,7 +375,11 @@ impl App {
         match phase {
             TouchPhase::Began => {
                 let in_game = matches!(self.screen, Screen::Game);
-                if in_game && !self.button_at(gx, gy) {
+                if let Some(slot) = self.hotbar_slot_at(gx, gy).filter(|_| in_game) {
+                    if let Some(g) = &mut self.game {
+                        g.selected = slot;
+                    }
+                } else if in_game && !self.button_at(gx, gy) {
                     self.taps += 1;
                     self.touch.down(id, gx, gy, t);
                 } else if self.primary_touch.is_none() {
@@ -376,11 +410,43 @@ impl App {
         }
     }
 
+    /// The hotbar slot under a GUI point (vanilla's hotbar: 182x22, centred at the bottom).
+    pub(crate) fn hotbar_slot_at(&self, gx: f32, gy: f32) -> Option<u8> {
+        let g = self.game.as_ref()?;
+        if g.game_mode == 3 {
+            return None;
+        }
+        let x0 = (self.gui_w / 2.0).floor() - 91.0;
+        let y0 = self.gui_h - 22.0;
+        if gy < y0 || gx < x0 || gx >= x0 + 182.0 {
+            return None;
+        }
+        Some((((gx - x0 - 1.0) / 20.0).floor().clamp(0.0, 8.0)) as u8)
+    }
+
+    /// Make sure the icons of the items on the hotbar are rendered and uploaded.
+    fn prepare_icons(&mut self, renderer: &mut Renderer) {
+        let Some(g) = &self.game else { return };
+        let wanted: Vec<i32> = g.inventory[36..45].iter().flatten().map(|s| s.item).filter(|id| !self.icons.contains_key(id)).collect();
+        for id in wanted {
+            let icon = mc_world::items::item_name(id).and_then(|name| mc_mesh::items::item_icon(&self.assets, name));
+            self.icons.insert(id, icon.map(|img| Gfx::upload_image(renderer, &img, 16.0)));
+        }
+    }
+
     /// Turn the camera by degrees (positive pitch looks down), as `Entity.turn` does.
     fn turn(&mut self, dyaw: f32, dpitch: f32) {
         if let Some(p) = self.game.as_mut().and_then(|g| g.player.as_mut()) {
             p.yaw += dyaw;
             p.pitch = (p.pitch + dpitch).clamp(-90.0, 90.0);
+        }
+    }
+
+    /// Set the camera rotation directly (scripted tests).
+    pub fn set_rotation(&mut self, yaw: f32, pitch: f32) {
+        if let Some(p) = self.game.as_mut().and_then(|g| g.player.as_mut()) {
+            p.yaw = yaw;
+            p.pitch = pitch.clamp(-90.0, 90.0);
         }
     }
 
@@ -436,6 +502,7 @@ impl App {
         self.poll_game(renderer);
         self.touch.set_layout(self.gui_w, self.gui_h);
         self.tick_game(dt);
+        self.prepare_icons(renderer);
         let mut d = DrawList::new(self.gui_w, self.gui_h);
         if let Some(g) = self.game.as_ref().filter(|g| g.terrain_ready) {
             if matches!(self.screen, Screen::Game | Screen::Pause | Screen::Chat { .. }) {
@@ -547,6 +614,10 @@ impl App {
             tick_acc: 0.0,
             eye: (1.62, 1.62),
             interact: interact::Interaction::default(),
+            inventory: vec![None; 46],
+            selected: 0,
+            selected_sent: 0,
+            health: 20.0,
         });
         self.screen = Screen::Connecting { status: self.tr("connect.connecting") };
     }
@@ -673,7 +744,25 @@ impl App {
                     let args: Vec<&str> = args.iter().map(String::as_str).collect();
                     g.push_chat(self.lang.format(&key, &args));
                 }
+                Event::Container(c) => {
+                    if c.window == 0 {
+                        g.inventory = c.slots;
+                        g.inventory.resize(46, None);
+                    }
+                }
+                Event::ContainerSlot(s) => {
+                    if (s.window == 0 || s.window == -2) && (0..46).contains(&s.slot) {
+                        g.inventory[s.slot as usize] = s.item;
+                    }
+                }
+                Event::HeldSlot(slot) => {
+                    if (0..9).contains(&slot) {
+                        g.selected = slot as u8;
+                        g.selected_sent = slot as u8;
+                    }
+                }
                 Event::Health { health, food } => {
+                    g.health = health;
                     g.food = food;
                     if let Some(p) = &mut g.player {
                         p.food = food;
@@ -758,6 +847,11 @@ impl App {
             if ticks > 10 {
                 g.tick_acc = 0.0;
                 break;
+            }
+            // MultiPlayerGameMode.ensureHasSentCarriedItem.
+            if g.selected != g.selected_sent {
+                let _ = g.session.send(&play::SSetHeldItem(g.selected as i16));
+                g.selected_sent = g.selected;
             }
             let Some(p) = &mut g.player else { break };
             // Clicks happen once; held buttons count every tick (vanilla handles input before

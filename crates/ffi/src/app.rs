@@ -125,7 +125,7 @@ pub unsafe extern "C" fn mcc_app_create(
         surface.configure(&gpu.device, &config);
         let mut renderer = Renderer::new(gpu, format);
         let cfg = AppConfig { data_dir: docs, allow_quit: false, touch: true };
-        let app = App::new(&assets, &mut renderer, platform.clone(), cfg)?;
+        let app = App::new(Arc::new(assets), &mut renderer, platform.clone(), cfg)?;
         Ok(McApp { surface, config, renderer, app, platform, frames: 0, surface_errors: 0 })
     })();
     match result {

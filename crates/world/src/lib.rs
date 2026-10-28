@@ -3,6 +3,7 @@
 mod blocks_generated;
 pub mod chunk;
 pub mod codec_info;
+pub mod items;
 pub mod paletted;
 pub mod physics;
 pub mod registry;

@@ -146,6 +146,25 @@ struct RawModel {
     parent: Option<String>,
     textures: Vec<(String, String)>,
     elements: Option<Rc<Vec<Element>>>,
+    /// `display.gui`: rotation (degrees), translation (1/16 block), scale.
+    gui: Option<GuiTransform>,
+}
+
+/// An item's inventory icon model.
+#[derive(Clone, Debug)]
+pub enum ItemModel {
+    /// Drawn flat: texture ids of `layer0`, `layer1`, ...
+    Flat(Vec<String>),
+    /// A 3D model posed by its `display.gui` transform. Quad sprites index `Baker::sprites`.
+    Model { quads: Vec<BakedQuad>, gui: GuiTransform },
+}
+
+/// How a model is posed in inventory slots (`ItemTransform`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuiTransform {
+    pub rotation: [f32; 3],
+    pub translation: [f32; 3],
+    pub scale: [f32; 3],
 }
 
 fn arr3(j: Option<&Json>) -> Option<[f32; 3]> {
@@ -205,7 +224,12 @@ fn parse_model(text: &str) -> Option<RawModel> {
                 .collect(),
         )
     });
-    Some(RawModel { parent, textures, elements })
+    let gui = j.get("display").and_then(|d| d.get("gui")).map(|g| GuiTransform {
+        rotation: arr3(g.get("rotation")).unwrap_or([0.0; 3]),
+        translation: arr3(g.get("translation")).unwrap_or([0.0; 3]),
+        scale: arr3(g.get("scale")).unwrap_or([1.0; 3]),
+    });
+    Some(RawModel { parent, textures, elements, gui })
 }
 
 // ---- Blockstate JSON ----
@@ -446,6 +470,10 @@ impl<'a> Baker<'a> {
             return;
         };
         let rot = mul_m(&rot_axis(1, -(v.y as f32)), &rot_axis(0, -(v.x as f32)));
+        self.bake_elements(&textures, &elements, rot, out);
+    }
+
+    fn bake_elements(&mut self, textures: &HashMap<String, String>, elements: &[Element], rot: Mat3, out: &mut Vec<BakedQuad>) {
         let center = [0.5; 3];
         let apply = |p: [f32; 3]| {
             let r = mul_v(&rot, [p[0] - center[0], p[1] - center[1], p[2] - center[2]]);
@@ -453,7 +481,7 @@ impl<'a> Baker<'a> {
         };
         for el in elements.iter() {
             for (dir, face) in &el.faces {
-                let sprite = match Self::resolve_texture(&textures, &face.texture) {
+                let sprite = match Self::resolve_texture(textures, &face.texture) {
                     Some(t) => self.sprite(&t),
                     None => 0,
                 };
@@ -500,6 +528,48 @@ impl<'a> Baker<'a> {
                 });
             }
         }
+    }
+
+    /// Resolve `models/item/<item>.json` for inventory icons.
+    pub fn item_model(&mut self, item: &str) -> Option<ItemModel> {
+        let mut textures = HashMap::new();
+        let mut elements = None;
+        let mut gui = None;
+        let (mut generated, mut entity) = (false, false);
+        let mut cur = Some(format!("minecraft:item/{item}"));
+        for _ in 0..16 {
+            let Some(name) = cur.take() else { break };
+            match texture_id(&name).as_str() {
+                "minecraft:builtin/generated" => generated = true,
+                "minecraft:builtin/entity" => entity = true,
+                _ => {
+                    let m = self.raw(&name)?;
+                    for (k, v) in &m.textures {
+                        textures.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                    if elements.is_none() {
+                        elements = m.elements.clone();
+                    }
+                    if gui.is_none() {
+                        gui = m.gui;
+                    }
+                    cur = m.parent.clone();
+                }
+            }
+        }
+        if generated {
+            let layers: Vec<String> = (0..5).map_while(|i| Self::resolve_texture(&textures, &format!("#layer{i}"))).map(|t| texture_id(&t)).collect();
+            return (!layers.is_empty()).then_some(ItemModel::Flat(layers));
+        }
+        if let Some(els) = elements.filter(|e| !e.is_empty()) {
+            let mut quads = Vec::new();
+            self.bake_elements(&textures, &els, rot_axis(0, 0.0), &mut quads);
+            let gui = gui.unwrap_or(GuiTransform { rotation: [0.0; 3], translation: [0.0; 3], scale: [1.0; 3] });
+            return Some(ItemModel::Model { quads, gui });
+        }
+        // Chests, beds, banners, shields and heads are drawn by code; show their particle texture.
+        let _ = entity;
+        Self::resolve_texture(&textures, "#particle").map(|t| ItemModel::Flat(vec![texture_id(&t)]))
     }
 
     /// Bake every block state in the 1.20.4 registry.

@@ -230,6 +230,87 @@ impl Packet for CPlayerAbilities {
     }
 }
 
+/// An item stack as 1.20.4 sends it (empty slots are `None`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Slot {
+    pub item: i32,
+    pub count: i8,
+    pub nbt: Option<Nbt>,
+}
+
+fn read_slot(r: &mut Reader) -> Result<Option<Slot>> {
+    if !r.bool()? {
+        return Ok(None);
+    }
+    Ok(Some(Slot { item: r.varint()?, count: r.i8()?, nbt: nbt::read_network(r)? }))
+}
+
+fn write_slot(w: &mut Writer, s: &Option<Slot>) {
+    match s {
+        None => {
+            w.bool(false);
+        }
+        Some(s) => {
+            w.bool(true).varint(s.item).i8(s.count);
+            nbt::write_network(&mut w.buf, s.nbt.as_ref());
+        }
+    }
+}
+
+/// Set Container Content: every slot of a window (0 = the player's inventory).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetContainerContent {
+    pub window: u8,
+    pub state_id: i32,
+    pub slots: Vec<Option<Slot>>,
+    /// The stack held by the mouse cursor.
+    pub carried: Option<Slot>,
+}
+
+impl Packet for SetContainerContent {
+    const ID: i32 = 0x13;
+    fn encode(&self, w: &mut Writer) {
+        w.u8(self.window).varint(self.state_id).varint(self.slots.len() as i32);
+        for s in &self.slots {
+            write_slot(w, s);
+        }
+        write_slot(w, &self.carried);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let window = r.u8()?;
+        let state_id = r.varint()?;
+        let n = r.varint()?.clamp(0, 1024) as usize;
+        let mut slots = Vec::with_capacity(n);
+        for _ in 0..n {
+            slots.push(read_slot(r)?);
+        }
+        Ok(SetContainerContent { window, state_id, slots, carried: read_slot(r)? })
+    }
+}
+
+/// Set Container Slot: one slot (window -1 = the cursor, -2 = the player's inventory).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetContainerSlot {
+    pub window: i8,
+    pub state_id: i32,
+    pub slot: i16,
+    pub item: Option<Slot>,
+}
+
+impl Packet for SetContainerSlot {
+    const ID: i32 = 0x15;
+    fn encode(&self, w: &mut Writer) {
+        w.i8(self.window).varint(self.state_id).i16(self.slot);
+        write_slot(w, &self.item);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetContainerSlot { window: r.i8()?, state_id: r.varint()?, slot: r.i16()?, item: read_slot(r)? })
+    }
+}
+
+// Set Held Item (clientbound): the selected hotbar slot, 0..8.
+scalar_packet!(CSetHeldItem(i8), 0x51, i8);
+
 /// Set Entity Velocity, in 1/8000 block per tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetEntityMotion {
@@ -581,6 +662,9 @@ packet_enum!(Clientbound {
     SetEntityMotion(SetEntityMotion),
     UpdateAttributes(UpdateAttributes),
     BlockChangedAck(BlockChangedAck),
+    SetContainerContent(SetContainerContent),
+    SetContainerSlot(SetContainerSlot),
+    SetHeldItem(CSetHeldItem),
 });
 
 impl Clientbound {
@@ -803,6 +887,9 @@ impl Packet for PlayerAction {
 scalar_packet!(Pong(i32), 0x24, i32);
 wrapper_packet!(SResourcePackResponse(ResourcePackResponse), 0x28);
 
+// Set Held Item (serverbound): select hotbar slot 0..8.
+scalar_packet!(SSetHeldItem(i16), 0x2C, i16);
+
 // Swing Arm: 0 main hand, 1 off hand.
 scalar_packet!(SwingArm(i32), 0x33, varint);
 
@@ -869,6 +956,7 @@ packet_enum!(
         PlayerAbilities(SPlayerAbilities),
         PlayerCommand(PlayerCommand),
         PlayerAction(PlayerAction),
+        SetHeldItem(SSetHeldItem),
         SwingArm(SwingArm),
         UseItemOn(UseItemOn),
         UseItem(UseItem),
@@ -907,6 +995,11 @@ mod tests {
         round_trip(GameEvent { event: GameEvent::WAIT_FOR_CHUNKS, value: 0.0 });
         round_trip(CKeepAlive(123));
         round_trip(BlockChangedAck(12));
+        let stone = Some(Slot { item: 1, count: 64, nbt: None });
+        let named = Some(Slot { item: 802, count: 1, nbt: Some(Nbt::Compound(vec![("Damage".into(), Nbt::Int(3))])) });
+        round_trip(SetContainerContent { window: 0, state_id: 4, slots: vec![None, stone.clone(), named.clone()], carried: None });
+        round_trip(SetContainerSlot { window: 0, state_id: 5, slot: 36, item: named });
+        round_trip(CSetHeldItem(3));
         round_trip(CPlayerAbilities { flags: CPlayerAbilities::MAY_FLY | CPlayerAbilities::FLYING, flying_speed: 0.05, walking_speed: 0.1 });
         round_trip(SetEntityMotion { entity_id: 5, velocity: [-120, 3360, 0] });
         round_trip(UpdateAttributes {
@@ -968,6 +1061,7 @@ mod tests {
         round_trip(PlayerCommand { entity_id: 42, action: PlayerCommand::START_SPRINTING, data: 0 });
         round_trip(PlayerAction { status: PlayerAction::START_DESTROY_BLOCK, pos: BlockPos { x: -5, y: 64, z: 1000 }, face: 1, sequence: 7 });
         round_trip(SwingArm(0));
+        round_trip(SSetHeldItem(8));
         round_trip(UseItemOn { hand: 0, pos: BlockPos { x: 1, y: -60, z: -2 }, face: 3, cursor: [0.5, 1.0, 0.25], inside: false, sequence: 8 });
         round_trip(UseItem { hand: 0, sequence: 9 });
         round_trip(SClientInformation(ClientInformation::default()));

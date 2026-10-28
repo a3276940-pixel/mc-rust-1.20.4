@@ -52,6 +52,15 @@ const SPRITES: &[(&str, Option<(f32, f32)>)] = &[
     ("gui/sprites/server_list/join", None),
     ("gui/sprites/server_list/join_highlighted", None),
     ("gui/sprites/hud/crosshair", None),
+    ("gui/sprites/hud/hotbar", None),
+    ("gui/sprites/hud/hotbar_selection", None),
+    ("gui/sprites/hud/experience_bar_background", None),
+    ("gui/sprites/hud/heart/container", None),
+    ("gui/sprites/hud/heart/full", None),
+    ("gui/sprites/hud/heart/half", None),
+    ("gui/sprites/hud/food_empty", None),
+    ("gui/sprites/hud/food_full", None),
+    ("gui/sprites/hud/food_half", None),
 ];
 
 /// Legacy § color codes 0-f.
