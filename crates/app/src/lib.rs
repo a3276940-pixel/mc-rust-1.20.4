@@ -94,6 +94,11 @@ pub struct App {
     pub(crate) has_panorama: bool,
     quit: bool,
     pub(crate) last_click: Option<(Instant, usize)>,
+    /// Diagnostics shown on touch devices: proves frames advance and taps arrive.
+    pub(crate) frames: u64,
+    pub(crate) taps: u64,
+    /// Chunks; sent to the server in Client Information.
+    pub(crate) render_distance: i32,
 }
 
 /// Vanilla's automatic GUI scale: the largest integer keeping at least 320x240 GUI pixels.
@@ -117,6 +122,12 @@ impl App {
         let opts = load_options(&cfg.data_dir);
         let username = opts.iter().find(|(k, _)| k == "username").map_or("Player".to_owned(), |(_, v)| v.clone());
         let last_direct = opts.iter().find(|(k, _)| k == "lastServer").map_or(String::new(), |(_, v)| v.clone());
+        let render_distance = opts
+            .iter()
+            .find(|(k, _)| k == "renderDistance")
+            .and_then(|(_, v)| v.parse().ok())
+            .unwrap_or(8i32)
+            .clamp(2, 32);
         platform.log(Level::Info, &format!("loaded assets; {} saved servers; panorama: {has_panorama}", servers.len()));
         Ok(App {
             platform,
@@ -142,6 +153,9 @@ impl App {
             has_panorama,
             quit: false,
             last_click: None,
+            frames: 0,
+            taps: 0,
+            render_distance,
         })
     }
 
@@ -169,6 +183,10 @@ impl App {
             Input::PointerLeave => self.mouse = None,
             Input::PointerDown { x, y } => {
                 let (gx, gy) = to_gui(x, y, self.scale);
+                self.taps += 1;
+                if self.taps <= 20 {
+                    self.platform.log(Level::Info, &format!("tap {} at {x:.0},{y:.0} px = {gx:.1},{gy:.1} gui (scale {})", self.taps, self.scale));
+                }
                 self.mouse = Some((gx, gy));
                 self.click(gx, gy);
             }
@@ -181,6 +199,7 @@ impl App {
 
     /// Advance and draw one frame for a framebuffer of `w` x `h` physical pixels.
     pub fn frame(&mut self, renderer: &mut Renderer, w: u32, h: u32) -> DrawList {
+        self.frames += 1;
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.25);
         self.last_frame = now;
@@ -222,8 +241,16 @@ impl App {
         }
     }
 
+    /// Rewrite options.txt, keeping keys owned by others (e.g. the iOS launcher).
     pub(crate) fn save_options(&self) {
-        let text = format!("username:{}\nlastServer:{}\n", self.username, self.last_direct);
+        let mut opts = load_options(&self.cfg.data_dir);
+        for (k, v) in [("username", self.username.clone()), ("lastServer", self.last_direct.clone())] {
+            match opts.iter_mut().find(|(key, _)| key == k) {
+                Some(e) => e.1 = v,
+                None => opts.push((k.to_owned(), v)),
+            }
+        }
+        let text: String = opts.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
         let path = self.cfg.data_dir.join("options.txt");
         if let Err(e) = std::fs::create_dir_all(&self.cfg.data_dir).and_then(|_| std::fs::write(&path, text)) {
             self.platform.log(Level::Warn, &format!("could not save options: {e}"));
@@ -247,6 +274,7 @@ impl App {
         };
         let lang = self.lang.clone();
         let mut cfg = SessionConfig::new(&host, port, Account::offline(&self.username));
+        cfg.client_info.view_distance = self.render_distance as i8;
         cfg.translator = Some(Translator(Arc::new(move |key, args| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             lang.format(key, &a)

@@ -51,14 +51,12 @@ cargo test --workspace
 cargo run --release -p mc-desktop --bin mc-rs
 ```
 
-The window finds `%APPDATA%.minecraftversions```bash
-cargo run --release -p mc-desktop --bin mcc -- status 127.0.0.1:25565
-```.20.4```bash
-cargo run --release -p mc-desktop -- status 127.0.0.1:25565
-```.20.4.jar` automatically (or pass `--jar PATH`).
+The window finds `%APPDATA%\.minecraft\versions\1.20.4\1.20.4.jar` automatically (or pass `--jar PATH`).
+
+Headless debug client:
 
 ```bash
-cargo run --release -p mc-desktop -- status 127.0.0.1:25565
+cargo run --release -p mc-desktop --bin mcc -- status 127.0.0.1:25565
 ```
 
 ```bash

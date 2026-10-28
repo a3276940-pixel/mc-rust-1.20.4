@@ -175,6 +175,7 @@ impl App {
     }
 
     fn act(&mut self, a: Action) {
+        self.platform.log(mc_platform::Level::Info, &format!("action {a:?}"));
         let selected = match self.screen {
             Screen::Multiplayer { selected, .. } => selected,
             _ => None,
@@ -423,6 +424,11 @@ impl App {
         }
         for (_, b) in self.buttons() {
             b.draw(g, d, mouse);
+        }
+        if self.cfg.touch {
+            // Tiny diagnostics readout: frames advancing + taps arriving.
+            let s = format!("f{} t{}", self.frames, self.taps);
+            g.text_plain(d, &s, w - g.width(&s) - 2.0, h - 9.0, 0x80FFFFFF);
         }
         if let Screen::Chat { field } = &self.screen {
             g.fill(d, 2.0, h - 14.0, w - 4.0, 12.0, 0x80000000);

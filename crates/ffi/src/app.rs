@@ -7,15 +7,40 @@ use mc_platform::{Level, Platform};
 use mc_render::{Gpu, Renderer};
 use std::ffi::{c_char, c_void, CStr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-struct NsLog;
+/// Logs to stderr (device console) and to `Documents/mc-rs-log.txt`, which the user can open in
+/// Files or share from the launcher: the only way to see what happened without a Mac.
+struct FileLog {
+    file: Mutex<Option<std::fs::File>>,
+    start: std::time::Instant,
+}
 
-impl Platform for NsLog {
+impl FileLog {
+    fn new(docs: &Path) -> FileLog {
+        let file = std::fs::File::create(docs.join(LOG_NAME)).ok();
+        FileLog { file: Mutex::new(file), start: std::time::Instant::now() }
+    }
+}
+
+const LOG_NAME: &str = "mc-rs-log.txt";
+/// Stop writing after this much so a runaway loop can't fill the device.
+const LOG_LIMIT: u64 = 4 << 20;
+
+impl Platform for FileLog {
     fn log(&self, level: Level, msg: &str) {
-        // stderr goes to the device console (visible in Console.app / idevicesyslog).
-        if level <= Level::Info {
-            eprintln!("mc-rs {level}: {msg}");
+        if level > Level::Info {
+            return;
+        }
+        let line = format!("[{:9.3}] {level:5} {msg}\n", self.start.elapsed().as_secs_f64());
+        eprint!("mc-rs {line}");
+        let mut f = self.file.lock().unwrap();
+        if let Some(file) = f.as_mut() {
+            use std::io::Write;
+            let too_big = file.metadata().map_or(true, |m| m.len() > LOG_LIMIT);
+            if too_big || file.write_all(line.as_bytes()).is_err() {
+                *f = None;
+            }
         }
     }
 }
@@ -25,6 +50,9 @@ pub struct McApp {
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     app: App,
+    platform: Arc<dyn Platform>,
+    frames: u64,
+    surface_errors: u64,
 }
 
 /// Find the user's client jar in `dir`: prefer names containing "1.20.4", accept any valid jar.
@@ -74,8 +102,9 @@ pub unsafe extern "C" fn mcc_app_create(
             return Err("null argument".into());
         }
         let docs = PathBuf::from(CStr::from_ptr(documents_dir).to_str().map_err(|_| "documents path is not UTF-8")?);
-        let (jar, assets) = find_jar(&docs)?;
-        let platform: Arc<dyn Platform> = Arc::new(NsLog);
+        let platform: Arc<dyn Platform> = Arc::new(FileLog::new(&docs));
+        platform.log(Level::Info, &format!("mc-rs starting; drawable {width}x{height}"));
+        let (jar, assets) = find_jar(&docs).inspect_err(|e| platform.log(Level::Error, e))?;
         platform.log(Level::Info, &format!("using jar {}", jar.display()));
         let instance = Gpu::default_instance();
         let surface = create_layer_surface(&instance, metal_layer)?;
@@ -96,8 +125,8 @@ pub unsafe extern "C" fn mcc_app_create(
         surface.configure(&gpu.device, &config);
         let mut renderer = Renderer::new(gpu, format);
         let cfg = AppConfig { data_dir: docs, allow_quit: false, touch: true };
-        let app = App::new(&assets, &mut renderer, platform, cfg)?;
-        Ok(McApp { surface, config, renderer, app })
+        let app = App::new(&assets, &mut renderer, platform.clone(), cfg)?;
+        Ok(McApp { surface, config, renderer, app, platform, frames: 0, surface_errors: 0 })
     })();
     match result {
         Ok(a) => Box::into_raw(Box::new(a)),
@@ -125,8 +154,14 @@ unsafe fn create_layer_surface(_: &wgpu::Instance, _: *mut c_void) -> Result<wgp
 #[no_mangle]
 pub unsafe extern "C" fn mcc_app_resize(a: *mut McApp, width: u32, height: u32) {
     let Some(a) = a.as_mut() else { return };
-    a.config.width = width.max(1);
-    a.config.height = height.max(1);
+    let (w, h) = (width.max(1), height.max(1));
+    // UIKit lays out often (keyboard, rotation); only reconfigure on a real size change.
+    if (w, h) == (a.config.width, a.config.height) {
+        return;
+    }
+    a.platform.log(Level::Info, &format!("resize {}x{} -> {w}x{h}", a.config.width, a.config.height));
+    a.config.width = w;
+    a.config.height = h;
     a.surface.configure(&a.renderer.gpu.device, &a.config);
 }
 
@@ -137,18 +172,30 @@ pub unsafe extern "C" fn mcc_app_resize(a: *mut McApp, width: u32, height: u32) 
 #[no_mangle]
 pub unsafe extern "C" fn mcc_app_frame(a: *mut McApp) {
     let Some(a) = a.as_mut() else { return };
-    let frame = match a.surface.get_current_texture() {
-        Ok(f) => f,
-        Err(_) => {
-            a.surface.configure(&a.renderer.gpu.device, &a.config);
-            return;
-        }
-    };
-    let view = frame.texture.create_view(&Default::default());
+    a.frames += 1;
     let (w, h) = (a.config.width, a.config.height);
+    // Always advance the app, even if this frame can't be shown, so input and network
+    // keep being processed.
     let list = a.app.frame(&mut a.renderer, w, h);
-    a.renderer.render(&list, &view, w, h);
-    frame.present();
+    match a.surface.get_current_texture() {
+        Ok(frame) => {
+            let view = frame.texture.create_view(&Default::default());
+            a.renderer.render(&list, &view, w, h);
+            frame.present();
+        }
+        Err(e) => {
+            a.surface_errors += 1;
+            if a.surface_errors <= 10 || a.surface_errors % 600 == 0 {
+                a.platform.log(Level::Warn, &format!("surface error #{} at frame {}: {e:?}", a.surface_errors, a.frames));
+            }
+            if matches!(e, wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) {
+                a.surface.configure(&a.renderer.gpu.device, &a.config);
+            }
+        }
+    }
+    if a.frames % 600 == 0 {
+        a.platform.log(Level::Info, &format!("heartbeat: {} frames, {} surface errors, {w}x{h}", a.frames, a.surface_errors));
+    }
 }
 
 /// Touch in drawable pixels. phase: 0 began, 1 moved, 2 ended, 3 cancelled.
