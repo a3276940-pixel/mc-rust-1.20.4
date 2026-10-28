@@ -258,7 +258,7 @@ fn check_events(events: &[Event], encrypted: bool, compression: Option<i32>) {
     let names: Vec<String> = events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
     let find = |pred: &dyn Fn(&Event) -> bool| events.iter().position(pred).unwrap_or_else(|| panic!("missing event in {names:#?}"));
     let li = find(&|e| matches!(e, Event::LoggedIn { encrypted: en, compression: co, .. } if *en == encrypted && *co == compression));
-    let reg = find(&|e| matches!(e, Event::Registries { dimensions } if dimensions["minecraft:overworld"].min_y == -64));
+    let reg = find(&|e| matches!(e, Event::Registries { codec } if codec.get("minecraft:dimension_type").is_some()));
     let joined = find(&|e| matches!(e, Event::Joined { entity_id: 42, .. }));
     let tp = find(&|e| matches!(e, Event::Teleported { pos, .. } if *pos == [8.5, 65.0, -3.5]));
     let chunk = find(&|e| matches!(e, Event::ChunkLoaded { x: 1, z: -2, body } if body.len() == 20_000 && body[100] == (92 % 13) as u8));

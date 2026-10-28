@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/protocol",
     "crates/platform",
+    "crates/world",
     "crates/client",
     "crates/desktop",
     "crates/ffi",
@@ -17,6 +18,7 @@ rust-version = "1.80"
 [workspace.dependencies]
 mc-protocol = { path = "crates/protocol" }
 mc-platform = { path = "crates/platform" }
+mc-world = { path = "crates/world" }
 mc-client = { path = "crates/client" }
 
 [profile.release]

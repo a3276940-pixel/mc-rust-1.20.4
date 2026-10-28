@@ -1,0 +1,13 @@
+//! World state: block-state registry, chunk parsing and chunk storage. No rendering or I/O.
+
+mod blocks_generated;
+pub mod chunk;
+pub mod codec_info;
+pub mod paletted;
+pub mod registry;
+pub mod store;
+
+pub use chunk::{Chunk, WorldShape};
+pub use codec_info::RegistryInfo;
+pub use registry::BlockState;
+pub use store::World;

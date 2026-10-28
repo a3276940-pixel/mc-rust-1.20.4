@@ -1,0 +1,230 @@
+//! Loaded chunks for the current dimension, with block/light updates and distance-based unloading.
+
+use crate::chunk::{Chunk, LightData, WorldShape};
+use crate::registry::BlockState;
+use mc_protocol::codec::{BlockPos, Reader, Result};
+use std::collections::HashMap;
+
+pub struct World {
+    pub shape: WorldShape,
+    chunks: HashMap<(i32, i32), Chunk>,
+    center: (i32, i32),
+    view_distance: i32,
+    /// Chunks that changed since the last `take_dirty` (for remeshing in step 3).
+    dirty: Vec<(i32, i32)>,
+}
+
+impl World {
+    pub fn new(shape: WorldShape, view_distance: i32) -> Self {
+        World { shape, chunks: HashMap::new(), center: (0, 0), view_distance, dirty: Vec::new() }
+    }
+
+    /// Dimension change or respawn: drop everything.
+    pub fn reset(&mut self, shape: WorldShape) {
+        self.shape = shape;
+        self.chunks.clear();
+        self.dirty.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    pub fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
+        self.chunks.get(&(x, z))
+    }
+
+    pub fn chunks(&self) -> impl Iterator<Item = &Chunk> {
+        self.chunks.values()
+    }
+
+    /// Parse and store a Chunk Data packet body. Returns its coordinates.
+    pub fn load_chunk(&mut self, body: &[u8]) -> Result<(i32, i32)> {
+        let c = Chunk::parse(body, self.shape)?;
+        let key = (c.x, c.z);
+        self.chunks.insert(key, c);
+        self.mark(key);
+        Ok(key)
+    }
+
+    pub fn unload(&mut self, x: i32, z: i32) {
+        self.chunks.remove(&(x, z));
+    }
+
+    /// Set Center Chunk. Chunks well outside the view distance are dropped even if the server
+    /// never sends Unload Chunk for them (vanilla client keeps a margin of a few chunks).
+    pub fn set_center(&mut self, x: i32, z: i32) {
+        self.center = (x, z);
+        self.evict();
+    }
+
+    pub fn set_view_distance(&mut self, d: i32) {
+        self.view_distance = d;
+        self.evict();
+    }
+
+    fn evict(&mut self) {
+        let (cx, cz) = self.center;
+        let keep = self.view_distance + 3;
+        self.chunks.retain(|&(x, z), _| (x - cx).abs() <= keep && (z - cz).abs() <= keep);
+    }
+
+    fn mark(&mut self, key: (i32, i32)) {
+        if !self.dirty.contains(&key) {
+            self.dirty.push(key);
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Vec<(i32, i32)> {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn block(&self, x: i32, y: i32, z: i32) -> BlockState {
+        match self.chunks.get(&(x >> 4, z >> 4)) {
+            Some(c) => c.block((x & 15) as usize, y, (z & 15) as usize),
+            None => BlockState::AIR,
+        }
+    }
+
+    pub fn set_block(&mut self, x: i32, y: i32, z: i32, state: BlockState) -> bool {
+        let key = (x >> 4, z >> 4);
+        match self.chunks.get_mut(&key) {
+            Some(c) => {
+                c.set_block((x & 15) as usize, y, (z & 15) as usize, state);
+                self.mark(key);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Block Update (play 0x09) body: position, VarInt state.
+    pub fn apply_block_update(&mut self, body: &[u8]) -> Result<BlockPos> {
+        let mut r = Reader::new(body);
+        let pos = r.position_packed()?;
+        let state = r.varint()?;
+        r.expect_end("block update")?;
+        self.set_block(pos.x, pos.y, pos.z, BlockState(state as u16));
+        Ok(pos)
+    }
+
+    /// Update Section Blocks (play 0x47) body: packed section position, then VarLongs of
+    /// (state << 12 | x << 8 | z << 4 | y). Returns the number of blocks changed.
+    pub fn apply_section_update(&mut self, body: &[u8]) -> Result<usize> {
+        let mut r = Reader::new(body);
+        let sp = r.i64()?;
+        let (sx, sy, sz) = ((sp >> 42) as i32, (sp << 44 >> 44) as i32, (sp << 22 >> 42) as i32);
+        let n = r.len("section blocks", 4096)?;
+        for _ in 0..n {
+            let v = r.varlong()?;
+            let state = (v >> 12) as u16;
+            let (lx, lz, ly) = ((v >> 8) & 15, (v >> 4) & 15, v & 15);
+            self.set_block(sx * 16 + lx as i32, sy * 16 + ly as i32, sz * 16 + lz as i32, BlockState(state));
+        }
+        r.expect_end("update section blocks")?;
+        Ok(n)
+    }
+
+    /// Update Light (play 0x28) body: VarInt chunk x, VarInt chunk z, light data.
+    pub fn apply_light_update(&mut self, body: &[u8]) -> Result<(i32, i32)> {
+        let mut r = Reader::new(body);
+        let x = r.varint()?;
+        let z = r.varint()?;
+        let light = LightData::read(&mut r)?;
+        r.expect_end("update light")?;
+        if let Some(c) = self.chunks.get_mut(&(x, z)) {
+            light.apply(&mut c.sky_light, &mut c.block_light)?;
+            self.mark((x, z));
+        }
+        Ok((x, z))
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.chunks.values().map(Chunk::heap_bytes).sum::<usize>()
+            + self.chunks.capacity() * (std::mem::size_of::<Chunk>() + 8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_protocol::Writer;
+
+    fn real_chunk() -> Vec<u8> {
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/vanilla_net_5_-2.bin")).unwrap()
+    }
+
+    /// The fixture body with its chunk coordinates rewritten.
+    fn chunk_at(x: i32, z: i32) -> Vec<u8> {
+        let mut b = real_chunk();
+        b[0..4].copy_from_slice(&x.to_be_bytes());
+        b[4..8].copy_from_slice(&z.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn load_query_unload() {
+        let mut w = World::new(WorldShape::OVERWORLD, 8);
+        assert_eq!(w.load_chunk(&real_chunk()).unwrap(), (5, -2));
+        assert_eq!(w.block(80, -64, -32).name(), "bedrock");
+        assert!(w.block(1000, 70, 1000).is_air(), "unloaded chunks read as air");
+        assert_eq!(w.take_dirty(), vec![(5, -2)]);
+        w.unload(5, -2);
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn evicts_far_chunks_on_center_move() {
+        let mut w = World::new(WorldShape::OVERWORLD, 2);
+        for x in -6..=6 {
+            w.load_chunk(&chunk_at(x, 0)).unwrap();
+        }
+        assert_eq!(w.len(), 13);
+        w.set_center(0, 0);
+        assert_eq!(w.len(), 11, "keeps view distance + 3 = 5 chunks each side");
+        w.set_center(20, 0);
+        assert!(w.is_empty());
+    }
+
+    #[test]
+    fn block_and_section_updates() {
+        let mut w = World::new(WorldShape::OVERWORLD, 8);
+        w.load_chunk(&real_chunk()).unwrap();
+        w.take_dirty();
+        let diamond = BlockState::from_name("diamond_block", &[]).unwrap();
+
+        let mut b = Writer::new();
+        b.position_packed(BlockPos { x: 81, y: 200, z: -31 }).varint(diamond.0 as i32);
+        w.apply_block_update(&b.buf).unwrap();
+        assert_eq!(w.block(81, 200, -31), diamond);
+        assert_eq!(w.take_dirty(), vec![(5, -2)]);
+
+        // Section (5, 12, -2) = blocks y 192..207; set two blocks, one back to air.
+        let sp: i64 = ((5i64 & 0x3F_FFFF) << 42) | ((-2i64 & 0x3F_FFFF) << 20) | (12 & 0xF_FFFF);
+        let gold = BlockState::from_name("gold_block", &[]).unwrap();
+        let mut b = Writer::new();
+        b.i64(sp).varint(2);
+        b.varlong((gold.0 as i64) << 12 | (3 << 8) | (4 << 4) | 5); // local x3 z4 y5
+        b.varlong(1 << 8 | 1 << 4 | 8); // (1, 200, 1) -> air (state 0)
+        assert_eq!(w.apply_section_update(&b.buf).unwrap(), 2);
+        assert_eq!(w.block(83, 197, -28), gold);
+        assert!(w.block(81, 200, -31).is_air());
+    }
+
+    #[test]
+    fn set_block_keeps_counts() {
+        let mut w = World::new(WorldShape::OVERWORLD, 8);
+        w.load_chunk(&real_chunk()).unwrap();
+        let stone = BlockState(1);
+        let before = w.chunk(5, -2).unwrap().sections[20].block_count;
+        assert!(w.set_block(80, 260, -32, stone)); // section 20 spans y 256..271, empty air
+        assert_eq!(w.chunk(5, -2).unwrap().sections[20].block_count, before + 1);
+        assert!(w.set_block(80, 260, -32, BlockState::AIR));
+        assert_eq!(w.chunk(5, -2).unwrap().sections[20].block_count, before);
+        assert!(!w.set_block(5000, 64, 5000, stone), "no chunk there");
+    }
+}

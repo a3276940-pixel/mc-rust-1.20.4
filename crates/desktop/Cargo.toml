@@ -14,3 +14,4 @@ path = "src/main.rs"
 mc-protocol.workspace = true
 mc-platform.workspace = true
 mc-client.workspace = true
+mc-world.workspace = true

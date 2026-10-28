@@ -105,6 +105,7 @@ dependencies = [
  "mc-client",
  "mc-platform",
  "mc-protocol",
+ "mc-world",
 ]
 
 [[package]]
@@ -126,6 +127,14 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "getrandom",
+ "miniz_oxide",
+]
+
+[[package]]
+name = "mc-world"
+version = "0.1.0"
+dependencies = [
+ "mc-protocol",
  "miniz_oxide",
 ]
 

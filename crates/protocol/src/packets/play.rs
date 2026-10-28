@@ -7,6 +7,11 @@ use crate::nbt::{self, Nbt};
 
 // ---- Clientbound ----
 
+// World-update packets whose bodies are parsed by mc-world rather than here.
+pub const BLOCK_UPDATE_ID: i32 = 0x09;
+pub const UPDATE_LIGHT_ID: i32 = 0x28;
+pub const UPDATE_SECTION_BLOCKS_ID: i32 = 0x47;
+
 empty_packet!(BundleDelimiter, 0x00);
 scalar_packet!(ChunkBatchFinished(i32), 0x0C, varint);
 empty_packet!(ChunkBatchStart, 0x0D);

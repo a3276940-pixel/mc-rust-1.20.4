@@ -46,25 +46,23 @@ impl SessionConfig {
     }
 }
 
-/// Height info for a dimension type, from the registry codec.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DimensionInfo {
-    pub min_y: i32,
-    pub height: i32,
-}
-
 #[derive(Debug, Clone)]
 pub enum Event {
     LoggedIn { uuid: u128, username: String, compression: Option<i32>, encrypted: bool },
-    /// Registry codec received during configuration.
-    Registries { dimensions: HashMap<String, DimensionInfo> },
+    /// Registry codec received during configuration (dimension heights, biomes; see mc-world).
+    Registries { codec: Arc<Nbt> },
     Joined { entity_id: i32, dimension: String, dimension_type: String, game_mode: u8, view_distance: i32 },
-    Respawned { dimension: String },
+    Respawned { dimension: String, dimension_type: String },
     /// Position after a server teleport (already confirmed).
     Teleported { pos: [f64; 3], rot: [f32; 2] },
     /// Full Chunk Data and Update Light body (including the x/z header), for the world module.
     ChunkLoaded { x: i32, z: i32, body: Vec<u8> },
     ChunkUnloaded { x: i32, z: i32 },
+    /// Raw bodies of world-update packets; their layouts are owned by mc-world.
+    BlockUpdate { body: Vec<u8> },
+    SectionUpdate { body: Vec<u8> },
+    LightUpdate { body: Vec<u8> },
+    CenterChunk { x: i32, z: i32 },
     Chat { text: String, overlay: bool },
     Health { health: f32, food: i32 },
     Disconnected { reason: String },
@@ -201,7 +199,6 @@ struct Ctx<'a> {
     /// True once the first teleport arrived; before that we must not send movement.
     positioned: bool,
     ticks: u64,
-    dimensions: HashMap<String, DimensionInfo>,
 }
 
 impl Ctx<'_> {
@@ -264,7 +261,6 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
         rot: [0.0; 2],
         positioned: false,
         ticks: 0,
-        dimensions: HashMap::new(),
     };
     enter_configuration(&ctx)?;
 
@@ -379,9 +375,10 @@ fn handle_config(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientEr
         }
         C::Ping(config::Ping(id)) => ctx.send(&config::Pong(id))?,
         C::RegistryData(r) => {
-            ctx.dimensions = r.codec.as_ref().map(dimension_types).unwrap_or_default();
-            ctx.log(Level::Debug, &format!("registry codec: {} dimension types", ctx.dimensions.len()));
-            ctx.emit(Event::Registries { dimensions: ctx.dimensions.clone() });
+            let codec = r.codec.unwrap_or(Nbt::Compound(Vec::new()));
+            let registries = codec.as_compound().map_or(0, |c| c.len());
+            ctx.log(Level::Debug, &format!("registry codec: {registries} registries"));
+            ctx.emit(Event::Registries { codec: Arc::new(codec) });
         }
         C::AddResourcePack(config::CAddResourcePack(pack)) => {
             for result in resource_pack_answers(ctx, &pack) {
@@ -415,6 +412,22 @@ fn resource_pack_answers(ctx: &Ctx, pack: &config::AddResourcePack) -> Vec<i32> 
 
 fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientError> {
     use play::Clientbound as C;
+    // World-update packets go to mc-world undecoded.
+    match p.id {
+        play::BLOCK_UPDATE_ID => {
+            ctx.emit(Event::BlockUpdate { body: p.body });
+            return Ok(None);
+        }
+        play::UPDATE_SECTION_BLOCKS_ID => {
+            ctx.emit(Event::SectionUpdate { body: p.body });
+            return Ok(None);
+        }
+        play::UPDATE_LIGHT_ID => {
+            ctx.emit(Event::LightUpdate { body: p.body });
+            return Ok(None);
+        }
+        _ => {}
+    }
     // Chunks are the bulk of traffic; pass the body through without copying it again.
     if p.id == play::ChunkData::ID {
         if p.body.len() < 8 {
@@ -486,8 +499,9 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         C::SetHealth(h) => ctx.emit(Event::Health { health: h.health, food: h.food }),
         C::Respawn(r) => {
             ctx.log(Level::Info, &format!("respawned in {}", r.spawn.dimension_name));
-            ctx.emit(Event::Respawned { dimension: r.spawn.dimension_name });
+            ctx.emit(Event::Respawned { dimension: r.spawn.dimension_name, dimension_type: r.spawn.dimension_type });
         }
+        C::SetCenterChunk(c) => ctx.emit(Event::CenterChunk { x: c.x, z: c.z }),
         C::StartConfiguration(_) => {
             ctx.send(&play::AcknowledgeConfiguration)?;
             ctx.state = State::Configuration;
@@ -504,27 +518,10 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         | C::BundleDelimiter(_)
         | C::PluginMessage(_)
         | C::RemoveResourcePack(_)
-        | C::SetCenterChunk(_)
         | C::SetDefaultSpawn(_)
         | C::UpdateTime(_) => {}
         C::ChunkData(_) => unreachable!("handled above"),
         C::Unknown { id, len } => note_unknown(ctx, id, len),
     }
     Ok(None)
-}
-
-/// Extract min_y/height of every dimension type from the 1.20.4 registry codec.
-pub fn dimension_types(codec: &Nbt) -> HashMap<String, DimensionInfo> {
-    let mut out = HashMap::new();
-    let entries = codec.get("minecraft:dimension_type").and_then(|r| r.get("value")).and_then(Nbt::as_list);
-    for e in entries.unwrap_or_default() {
-        let name = e.get("name").and_then(Nbt::as_str);
-        let el = e.get("element");
-        let min_y = el.and_then(|el| el.get("min_y")).and_then(Nbt::as_i64);
-        let height = el.and_then(|el| el.get("height")).and_then(Nbt::as_i64);
-        if let (Some(name), Some(min_y), Some(height)) = (name, min_y, height) {
-            out.insert(name.to_owned(), DimensionInfo { min_y: min_y as i32, height: height as i32 });
-        }
-    }
-    out
 }

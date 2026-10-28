@@ -5,14 +5,15 @@ A Minecraft: Java Edition **1.20.4 (protocol 765)** client in Rust, targeting iP
 No Mojang assets or code are bundled: textures, models and sounds will be read at runtime from
 the user's own 1.20.4 client jar (step 3).
 
-**Status: step 1 (protocol) done.** See [docs/STEP1.md](docs/STEP1.md) for what works, what is
-stubbed, and measurements.
+**Status: steps 1 (protocol) and 2 (world) done.** See [docs/STEP1.md](docs/STEP1.md) and
+[docs/STEP2.md](docs/STEP2.md) for what works, what is stubbed, and measurements.
 
 ## Layout
 
 | crate | role | platform code? |
 |---|---|---|
 | `crates/protocol` (`mc-protocol`) | VarInt/types, NBT, JSON, text components, SHA-1/MD5/RSA/AES-CFB8, framing, packets for all 5 states | no |
+| `crates/world` (`mc-world`) | block-state registry (generated from the data generator report), paletted containers, chunk parsing, chunk store | no |
 | `crates/platform` (`mc-platform`) | traits for logging and HTTPS (`Platform`, `HttpClient`) | traits only |
 | `crates/client` (`mc-client`) | connection state machine, login/configuration/play handling, session thread, accounts | no |
 | `crates/desktop` (`mcc`) | headless debug CLI for Windows/Linux | desktop impl |
@@ -20,7 +21,7 @@ stubbed, and measurements.
 | `ios/` | Objective-C UIKit shell, Info.plist, `build-ipa.sh` | iOS impl |
 | `testdata/` | captured chunk packets (vanilla 1.20.4 and MCHPRS) | — |
 
-Planned for later steps: `crates/world`, `crates/render` (wgpu), `crates/input`.
+Planned for later steps: `crates/render` (wgpu), `crates/input`.
 
 ## Dependencies (and why)
 
