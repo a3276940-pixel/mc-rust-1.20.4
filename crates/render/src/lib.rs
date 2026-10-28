@@ -162,7 +162,7 @@ impl Renderer {
         let mut gui_load = wgpu::LoadOp::Clear(clear);
         // World pass (needs a depth buffer, so it can't share a pass with the GUI pipelines).
         if let (Some(frame), Some(world)) = (&list.world, &mut self.world) {
-            let order = world.prepare(device, &self.gpu.queue, frame);
+            let order = world.prepare(device, &self.gpu.queue, frame, w, h);
             world.ensure_depth(device, w, h);
             let world = &*world;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

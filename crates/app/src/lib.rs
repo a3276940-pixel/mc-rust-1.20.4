@@ -3,6 +3,7 @@
 //! Platform front-ends feed `Input`s and call `frame`; they never see screens or sessions.
 
 pub mod gfx;
+mod interact;
 mod screens;
 pub mod servers;
 mod view;
@@ -101,6 +102,7 @@ pub(crate) struct Game {
     tick_acc: f32,
     /// Smoothed camera eye height (vanilla `Camera.eyeHeight`), this and last tick.
     eye: (f32, f32),
+    pub interact: interact::Interaction,
 }
 
 impl Game {
@@ -186,8 +188,8 @@ pub struct App {
     /// The touch that acts as the pointer on menus and on-screen buttons.
     primary_touch: Option<u64>,
     pub(crate) show_debug: bool,
-    /// Attack/use requests from the mouse and touch gestures, handled on the next tick.
-    pub(crate) pending_actions: Vec<mc_input::Action>,
+    /// Attack/use clicks and held buttons from the mouse and touch gestures, for the next tick.
+    buttons: interact::Buttons,
     /// Last frame's renderer statistics and smoothed frame rate, for the debug overlay.
     pub(crate) world_stats: mc_render::WorldStats,
     pub(crate) fps: f32,
@@ -261,7 +263,7 @@ impl App {
             touch: TouchControls::default(),
             primary_touch: None,
             show_debug: false,
-            pending_actions: Vec::new(),
+            buttons: interact::Buttons::default(),
             world_stats: Default::default(),
             fps: 0.0,
         })
@@ -323,8 +325,13 @@ impl App {
                 }
             }
             Input::MouseButton { right, down } => {
-                if down && matches!(self.screen, Screen::Game) {
-                    self.pending_actions.push(if right { mc_input::Action::Use } else { mc_input::Action::Attack });
+                let playing = matches!(self.screen, Screen::Game);
+                if right {
+                    self.buttons.use_held = down && playing;
+                    self.buttons.use_clicks += (down && playing) as u32;
+                } else {
+                    self.buttons.attack_held = down && playing;
+                    self.buttons.attack_clicks += (down && playing) as u32;
                 }
             }
         }
@@ -382,7 +389,7 @@ impl App {
         let g = self.game.as_ref()?;
         let p = g.player.as_ref()?;
         Some(format!(
-            "player pos {:.5} {:.5} {:.5} vel {:.5} {:.5} {:.5} yaw {:.1} pitch {:.1} on_ground {} sprinting {} crouching {} flying {} in_water {} game_mode {} below {} feet {} support {:?}",
+            "player pos {:.5} {:.5} {:.5} vel {:.5} {:.5} {:.5} yaw {:.1} pitch {:.1} on_ground {} sprinting {} crouching {} flying {} in_water {} game_mode {} below {} feet {} support {:?} target {:?}",
             p.pos[0],
             p.pos[1],
             p.pos[2],
@@ -400,6 +407,7 @@ impl App {
             g.world.block(p.pos[0].floor() as i32, p.pos[1].floor() as i32 - 1, p.pos[2].floor() as i32),
             g.world.block(p.pos[0].floor() as i32, p.pos[1].floor() as i32, p.pos[2].floor() as i32),
             p.supporting_block(),
+            g.interact.target.map(|t| (t.pos, t.face)),
         ))
     }
 
@@ -440,7 +448,15 @@ impl App {
                     let sky = self.sky_color(g);
                     let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
                     d.clear = [c(16), c(8), c(0)];
-                    d.world = Some(view::world_frame(eye, p.yaw, p.pitch, w as f32 / h.max(1) as f32, self.render_distance, sky));
+                    let mut frame = view::world_frame(eye, p.yaw, p.pitch, w as f32 / h.max(1) as f32, self.render_distance, sky);
+                    if matches!(self.screen, Screen::Game) {
+                        // GameRenderer.pick: from the interpolated eye (entity eye height, not the camera's).
+                        let at = [lerp(p.old_pos[0], p.pos[0]), lerp(p.old_pos[1], p.pos[1]) + p.eye_height() as f64, lerp(p.old_pos[2], p.pos[2])];
+                        if let Some(hit) = mc_physics::clip::pick(&g.world, at, p.pitch, p.yaw, interact::reach(g.game_mode)) {
+                            frame.outline = view::outline_boxes(&g.world, hit.pos, eye);
+                        }
+                    }
+                    d.world = Some(frame);
                 }
             }
         }
@@ -530,6 +546,7 @@ impl App {
             food: 20,
             tick_acc: 0.0,
             eye: (1.62, 1.62),
+            interact: interact::Interaction::default(),
         });
         self.screen = Screen::Connecting { status: self.tr("connect.connecting") };
     }
@@ -576,6 +593,7 @@ impl App {
                     g.entity_id = entity_id;
                     g.game_mode = game_mode;
                     g.player = None;
+                    g.interact.reset();
                     g.dimension = dimension;
                     g.dimension_type = dimension_type.clone();
                     self.view.reset(renderer);
@@ -590,6 +608,7 @@ impl App {
                     g.dimension_type = dimension_type.clone();
                     // A new LocalPlayer, as vanilla creates on respawn; the server positions it.
                     g.player = None;
+                    g.interact.reset();
                     g.world.reset(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD));
                     g.terrain_ready = false;
                     self.view.reset(renderer);
@@ -710,12 +729,23 @@ impl App {
             self.keys.clear();
             self.touch.cancel_all();
         }
-        let gestures = self.touch.take_actions();
-        self.pending_actions.extend(gestures);
+        for a in self.touch.take_actions() {
+            match a {
+                mc_input::Action::Attack => {
+                    self.buttons.attack_clicks += 1;
+                    self.buttons.tap = true;
+                }
+                mc_input::Action::Use => self.buttons.use_clicks += 1,
+            }
+        }
+        if !playing {
+            self.buttons = interact::Buttons::default();
+        }
         let Some(g) = &mut self.game else { return };
         if g.player.is_none() || !g.terrain_ready {
             g.tick_acc = 0.0;
-            self.pending_actions.clear();
+            self.buttons.attack_clicks = 0;
+            self.buttons.use_clicks = 0;
             return;
         }
         let m = if playing { self.keys.movement().merge(self.touch.movement()) } else { mc_input::Movement::default() };
@@ -730,6 +760,28 @@ impl App {
                 break;
             }
             let Some(p) = &mut g.player else { break };
+            // Clicks happen once; held buttons count every tick (vanilla handles input before
+            // ticking entities).
+            let buttons = self.buttons;
+            self.buttons.attack_clicks = 0;
+            self.buttons.use_clicks = 0;
+            self.buttons.tap = false;
+            for r in g.interact.tick(buttons, g.game_mode, p, &mut g.world) {
+                let r = match r {
+                    interact::Request::Dig { status, pos, face, sequence } => {
+                        let pos = mc_protocol::codec::BlockPos { x: pos[0], y: pos[1], z: pos[2] };
+                        g.session.send(&play::PlayerAction { status, pos, face: face as u8, sequence })
+                    }
+                    interact::Request::UseItemOn { pos, face, cursor, inside, sequence } => {
+                        let pos = mc_protocol::codec::BlockPos { x: pos[0], y: pos[1], z: pos[2] };
+                        g.session.send(&play::UseItemOn { hand: 0, pos, face: face as i32, cursor, inside, sequence })
+                    }
+                    interact::Request::Swing => g.session.send(&play::SwingArm(0)),
+                };
+                if let Err(e) = r {
+                    self.platform.log(Level::Warn, &format!("send failed: {e}"));
+                }
+            }
             let out = p.tick(&input, &g.world);
             let eye = p.eye_height();
             g.eye.1 = g.eye.0;
@@ -738,8 +790,6 @@ impl App {
                 g.send_outgoing(o);
             }
         }
-        // Breaking and placing arrive in step 5; until then gestures are only counted.
-        self.pending_actions.clear();
     }
 
     /// The sky colour of the biome the player stands in (plains blue if unknown).

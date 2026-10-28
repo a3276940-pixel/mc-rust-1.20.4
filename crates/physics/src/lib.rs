@@ -5,6 +5,7 @@
 // Per-axis loops index several arrays at once, mirroring vanilla's x/y/z code.
 #![allow(clippy::needless_range_loop)]
 
+pub mod clip;
 pub mod collision;
 pub mod mth;
 pub mod player;

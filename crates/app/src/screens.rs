@@ -612,6 +612,13 @@ impl App {
                 let state = [(p.on_ground, "on ground"), (p.sprinting, "sprinting"), (p.is_crouching(), "sneaking"), (p.abilities.flying, "flying"), (p.is_in_water(), "in water")];
                 let flags: Vec<&str> = state.iter().filter(|s| s.0).map(|s| s.1).collect();
                 lines.push(format!("Motion: {:.3} {:.3} {:.3} {}", v[0], v[1], v[2], flags.join(", ")));
+                if let Some(t) = game.interact.target {
+                    let b = game.world.block(t.pos[0], t.pos[1], t.pos[2]);
+                    lines.push(format!("Targeted block: {} {} {} {:?} {b}", t.pos[0], t.pos[1], t.pos[2], t.face));
+                }
+                if let Some((d, prog)) = game.interact.progress() {
+                    lines.push(format!("Digging: {} {} {} {:.0}%", d[0], d[1], d[2], prog * 100.0));
+                }
             }
             lines.push(format!("Chunks loaded: {} ({:.1} MiB)", game.world.len(), game.world.heap_bytes() as f64 / 1048576.0));
             let ws = &self.world_stats;

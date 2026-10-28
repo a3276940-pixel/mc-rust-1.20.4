@@ -170,6 +170,18 @@ pub fn view_proj(yaw: f32, pitch: f32, aspect: f32, fov_y: f32, far: f32) -> Mat
     mul(&proj, &view)
 }
 
+/// The outline shape's boxes of the block at `pos`, relative to the camera at `eye`.
+pub fn outline_boxes(world: &World, pos: [i32; 3], eye: [f64; 3]) -> Vec<[f32; 6]> {
+    let state = world.block(pos[0], pos[1], pos[2]);
+    let mut origin = [pos[0] as f64, pos[1] as f64, pos[2] as f64];
+    if state.has_flag(mc_world::physics::flags::OFFSET_OUTLINE) {
+        let o = state.offset_at(pos[0], pos[2]);
+        origin = [origin[0] + o[0], origin[1] + o[1], origin[2] + o[2]];
+    }
+    let rel = |a: usize, v: f64| (origin[a] + v - eye[a]) as f32;
+    state.outline_shape().boxes.iter().map(|b| [rel(0, b[0]), rel(1, b[1]), rel(2, b[2]), rel(0, b[3]), rel(1, b[4]), rel(2, b[5])]).collect()
+}
+
 /// Vanilla fog: ends at the render distance, starts up to 64 blocks before it.
 pub fn world_frame(eye: [f64; 3], yaw: f32, pitch: f32, aspect: f32, render_distance: i32, sky: u32) -> WorldFrame {
     let end = render_distance as f32 * 16.0;
@@ -181,6 +193,7 @@ pub fn world_frame(eye: [f64; 3], yaw: f32, pitch: f32, aspect: f32, render_dist
         fog_color: [c(16), c(8), c(0)],
         fog_start: start,
         fog_end: end,
+        outline: Vec::new(),
     }
 }
 

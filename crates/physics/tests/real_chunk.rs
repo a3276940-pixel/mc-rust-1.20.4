@@ -38,3 +38,23 @@ fn falls_onto_the_terrain() {
     eprintln!("landed at {:?}, highest solid block y {ground} ({})", p.pos, w.block(88, ground, -24).name());
     assert!(p.pos[1] > ground as f64 && p.pos[1] <= ground as f64 + 1.5);
 }
+
+#[test]
+fn tick_cost() {
+    let w = world();
+    let mut p = Player::new([88.5, 120.0, -23.5], 30.0, 0.0);
+    let walk = Input { forward: 1.0, sprint: true, jump: true, ..Default::default() };
+    for _ in 0..100 {
+        p.tick(&Input::default(), &w);
+    }
+    let t = std::time::Instant::now();
+    let n = 2000;
+    for i in 0..n {
+        // Walk back and forth across the chunk, jumping.
+        p.yaw = if (i / 12) % 2 == 0 { 30.0 } else { 210.0 };
+        p.tick(&walk, &w);
+        assert!(w.chunk(mc_physics::mth::floor(p.pos[0]) >> 4, mc_physics::mth::floor(p.pos[2]) >> 4).is_some(), "stays on the loaded chunk");
+    }
+    let per = t.elapsed() / n;
+    eprintln!("{per:?} per movement tick (sprint-jumping over terrain), ended at {:?}", p.pos);
+}

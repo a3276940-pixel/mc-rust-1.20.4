@@ -5,7 +5,7 @@
 //!
 //! Script coordinates are GUI pixels. Screenshot mode renders offscreen; no window opens.
 //! Movement steps: `keydown w|a|s|d|space|shift|ctrl`, `keyup ...`, `look DX DY` (mouse
-//! pixels), `log` (print the player state).
+//! pixels), `press|release attack|use` (mouse buttons), `log` (print the player state).
 //!
 //! In the window, WASD (by physical key position, so any keyboard layout works), space,
 //! shift and ctrl move; the mouse is captured in game; F3 toggles the debug overlay.
@@ -129,6 +129,7 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
             let key = game_key_named(k).unwrap_or_else(|| fail(&format!("unknown game key {k}")));
             app.input(Input::GameKey { key, down: parts[0] == "keydown" });
         }
+        ["press" | "release", b @ ("attack" | "use")] => app.input(Input::MouseButton { right: *b == "use", down: parts[0] == "press" }),
         ["look", dx, dy] => app.input(Input::MouseLook { dx: dx.parse().unwrap_or(0.0), dy: dy.parse().unwrap_or(0.0) }),
         ["log"] => eprintln!("{}", app.debug_player().unwrap_or_else(|| "no player".into())),
         ["type", ..] => app.input(Input::Text(step.trim_start()[4..].trim_start().to_owned())),

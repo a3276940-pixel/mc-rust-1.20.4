@@ -245,6 +245,11 @@ impl Player {
         self.was_eye_in_water && self.is_in_water()
     }
 
+    /// The eyes are in water (`isEyeInFluid(WATER)`), as of the last tick.
+    pub fn is_eye_in_water(&self) -> bool {
+        self.eye_in_water
+    }
+
     pub fn is_in_lava(&self) -> bool {
         !self.first_tick && self.lava_height > 0.0
     }

@@ -14,6 +14,9 @@ pub const UPDATE_SECTION_BLOCKS_ID: i32 = 0x47;
 
 empty_packet!(BundleDelimiter, 0x00);
 scalar_packet!(ChunkBatchFinished(i32), 0x0C, varint);
+
+// Acknowledge Block Change: the server has processed our actions up to this sequence.
+scalar_packet!(BlockChangedAck(i32), 0x05, varint);
 empty_packet!(ChunkBatchStart, 0x0D);
 wrapper_packet!(CPluginMessage(PluginMessage), 0x18);
 
@@ -577,6 +580,7 @@ packet_enum!(Clientbound {
     PlayerAbilities(CPlayerAbilities),
     SetEntityMotion(SetEntityMotion),
     UpdateAttributes(UpdateAttributes),
+    BlockChangedAck(BlockChangedAck),
 });
 
 impl Clientbound {
@@ -769,8 +773,85 @@ impl Packet for PlayerCommand {
     }
 }
 
+/// Player Action: digging (start 0, abort 1, finish 2), dropping items, swapping hands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerAction {
+    pub status: i32,
+    pub pos: BlockPos,
+    /// Direction 3D data value: down, up, north, south, west, east.
+    pub face: u8,
+    /// Block-change sequence the server acknowledges with Acknowledge Block Change.
+    pub sequence: i32,
+}
+
+impl PlayerAction {
+    pub const START_DESTROY_BLOCK: i32 = 0;
+    pub const ABORT_DESTROY_BLOCK: i32 = 1;
+    pub const STOP_DESTROY_BLOCK: i32 = 2;
+}
+
+impl Packet for PlayerAction {
+    const ID: i32 = 0x21;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.status).position_packed(self.pos).u8(self.face).varint(self.sequence);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(PlayerAction { status: r.varint()?, pos: r.position_packed()?, face: r.u8()?, sequence: r.varint()? })
+    }
+}
+
 scalar_packet!(Pong(i32), 0x24, i32);
 wrapper_packet!(SResourcePackResponse(ResourcePackResponse), 0x28);
+
+// Swing Arm: 0 main hand, 1 off hand.
+scalar_packet!(SwingArm(i32), 0x33, varint);
+
+/// Use Item On: right-click on a block face (placing blocks, opening doors, ...).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UseItemOn {
+    pub hand: i32,
+    pub pos: BlockPos,
+    pub face: i32,
+    /// Hit position inside the block, 0..1 per axis.
+    pub cursor: [f32; 3],
+    pub inside: bool,
+    pub sequence: i32,
+}
+
+impl Packet for UseItemOn {
+    const ID: i32 = 0x35;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.hand).position_packed(self.pos).varint(self.face);
+        w.f32(self.cursor[0]).f32(self.cursor[1]).f32(self.cursor[2]).bool(self.inside).varint(self.sequence);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(UseItemOn {
+            hand: r.varint()?,
+            pos: r.position_packed()?,
+            face: r.varint()?,
+            cursor: [r.f32()?, r.f32()?, r.f32()?],
+            inside: r.bool()?,
+            sequence: r.varint()?,
+        })
+    }
+}
+
+/// Use Item: right-click with nothing targeted (eat, throw, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UseItem {
+    pub hand: i32,
+    pub sequence: i32,
+}
+
+impl Packet for UseItem {
+    const ID: i32 = 0x36;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.hand).varint(self.sequence);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(UseItem { hand: r.varint()?, sequence: r.varint()? })
+    }
+}
 
 packet_enum!(
     /// Used by the in-process test server.
@@ -787,6 +868,10 @@ packet_enum!(
         SetPlayerOnGround(SetPlayerOnGround),
         PlayerAbilities(SPlayerAbilities),
         PlayerCommand(PlayerCommand),
+        PlayerAction(PlayerAction),
+        SwingArm(SwingArm),
+        UseItemOn(UseItemOn),
+        UseItem(UseItem),
         Pong(Pong),
         ResourcePackResponse(SResourcePackResponse),
     }
@@ -821,6 +906,7 @@ mod tests {
         round_trip(UnloadChunk { x: -3, z: 7 });
         round_trip(GameEvent { event: GameEvent::WAIT_FOR_CHUNKS, value: 0.0 });
         round_trip(CKeepAlive(123));
+        round_trip(BlockChangedAck(12));
         round_trip(CPlayerAbilities { flags: CPlayerAbilities::MAY_FLY | CPlayerAbilities::FLYING, flying_speed: 0.05, walking_speed: 0.1 });
         round_trip(SetEntityMotion { entity_id: 5, velocity: [-120, 3360, 0] });
         round_trip(UpdateAttributes {
@@ -880,6 +966,10 @@ mod tests {
         round_trip(ClientCommand(0));
         round_trip(SPlayerAbilities(CPlayerAbilities::FLYING));
         round_trip(PlayerCommand { entity_id: 42, action: PlayerCommand::START_SPRINTING, data: 0 });
+        round_trip(PlayerAction { status: PlayerAction::START_DESTROY_BLOCK, pos: BlockPos { x: -5, y: 64, z: 1000 }, face: 1, sequence: 7 });
+        round_trip(SwingArm(0));
+        round_trip(UseItemOn { hand: 0, pos: BlockPos { x: 1, y: -60, z: -2 }, face: 3, cursor: [0.5, 1.0, 0.25], inside: false, sequence: 8 });
+        round_trip(UseItem { hand: 0, sequence: 9 });
         round_trip(SClientInformation(ClientInformation::default()));
         round_trip(AcknowledgeConfiguration);
         round_trip(SKeepAlive(-9));

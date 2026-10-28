@@ -20,13 +20,15 @@ const FACE_BYTES: u64 = 12;
 const QUAD_BYTES: u64 = 64;
 
 /// Camera and fog for one frame. `view_proj` is camera-relative (camera at the origin).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct WorldFrame {
     pub view_proj: [[f32; 4]; 4],
     pub camera: [f64; 3],
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// Boxes to outline (the targeted block), camera-relative: min x, y, z, max x, y, z.
+    pub outline: Vec<[f32; 6]>,
 }
 
 /// Section mesh data handed to the renderer (`mc_mesh::SectionMesh` as bytes): merged faces
@@ -163,6 +165,10 @@ impl Arena {
 pub(crate) struct WorldRenderer {
     face_pipelines: [wgpu::RenderPipeline; 2],
     quad_pipelines: [wgpu::RenderPipeline; 3],
+    line_pipeline: wgpu::RenderPipeline,
+    /// Outline edges for this frame (two points each).
+    line_buf: wgpu::Buffer,
+    line_count: u32,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     offsets_layout: wgpu::BindGroupLayout,
@@ -197,6 +203,8 @@ struct U {
     fog_color: vec4<f32>,
     // fog start, fog end, atlas cell size, atlas columns
     params: vec4<f32>,
+    // viewport width and height in pixels, outline width in pixels, unused
+    screen: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -312,6 +320,40 @@ fn fs_translucent(i: VO) -> @location(0) vec4<f32> {
     let c = sample(i);
     return vec4<f32>(fog(c.rgb, i.dist), c.a);
 }
+
+// Block outline edges: each instance is one edge, expanded to a screen-space quad of the
+// outline width. Pulled slightly toward the camera like vanilla's view-offset layering.
+@vertex
+fn vs_line(@builtin(vertex_index) vi: u32, @location(0) a: vec3<f32>, @location(1) b: vec3<f32>) -> @builtin(position) vec4<f32> {
+    var pa = u.view_proj * vec4<f32>(a * 0.99975586, 1.0);
+    var pb = u.view_proj * vec4<f32>(b * 0.99975586, 1.0);
+    // Clip the edge where it crosses behind the near plane.
+    let near = 0.01;
+    if (pa.w < near) {
+        pa = mix(pa, pb, (near - pa.w) / (pb.w - pa.w));
+    }
+    if (pb.w < near) {
+        pb = mix(pb, pa, (near - pb.w) / (pa.w - pb.w));
+    }
+    let sa = pa.xy / pa.w;
+    let sb = pb.xy / pb.w;
+    var dir = (sb - sa) * u.screen.xy;
+    if (dot(dir, dir) < 1e-6) {
+        dir = vec2<f32>(1.0, 0.0);
+    }
+    dir = normalize(dir);
+    let n = vec2<f32>(-dir.y, dir.x) * u.screen.z / u.screen.xy;
+    // Two triangles: (start, -), (end, -), (end, +), (start, -), (end, +), (start, +).
+    let end = (0x16u >> vi) & 1u;
+    let side = select(-1.0, 1.0, ((0x34u >> vi) & 1u) == 1u);
+    let p = select(pa, pb, end == 1u);
+    return vec4<f32>(p.xy + n * side * p.w, p.z, p.w);
+}
+
+@fragment
+fn fs_line() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.4);
+}
 "#;
 
 impl WorldRenderer {
@@ -365,7 +407,7 @@ impl WorldRenderer {
         let sampler = nearest_sampler(device, wgpu::AddressMode::ClampToEdge);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("world uniform"),
-            size: 96,
+            size: 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -427,6 +469,18 @@ impl WorldRenderer {
             make("vs_quad", &quad_layout, "fs_cutout", None, true, None),
             make("vs_quad", &quad_layout, "fs_translucent", Some(wgpu::BlendState::ALPHA_BLENDING), false, None),
         ];
+        let line_layout = [wgpu::VertexBufferLayout {
+            array_stride: 24,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }];
+        let line_pipeline = make("vs_line", &line_layout, "fs_line", Some(wgpu::BlendState::ALPHA_BLENDING), false, None);
+        let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("outline edges"),
+            size: 24 * 12 * 16,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let (index, index_quads) = quad_indices(device, 1 << 12);
         let align = device.limits().min_uniform_buffer_offset_alignment as u64;
         let offset_stride = 16u64.div_ceil(align) * align;
@@ -436,6 +490,9 @@ impl WorldRenderer {
         WorldRenderer {
             face_pipelines,
             quad_pipelines,
+            line_pipeline,
+            line_buf,
+            line_count: 0,
             uniform,
             bind_group,
             offsets_layout,
@@ -544,11 +601,13 @@ impl WorldRenderer {
 
     /// Cull, sort and write per-frame data. Returns the draw order back to front as
     /// (section key, dynamic offset of its camera-relative position).
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &WorldFrame) -> Vec<((i32, i32, i32), u32)> {
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &WorldFrame, w: u32, h: u32) -> Vec<((i32, i32, i32), u32)> {
         let mut u = Vec::with_capacity(24);
         u.extend(f.view_proj.iter().flatten());
         u.extend([f.fog_color[0], f.fog_color[1], f.fog_color[2], 1.0]);
         u.extend([f.fog_start, f.fog_end, self.cell_uv, self.atlas_cols]);
+        // Vanilla's outline width: 2.5 px, scaled up past 1920 px wide.
+        u.extend([w as f32, h as f32, (w as f32 / 1920.0 * 2.5).max(2.5), 0.0]);
         queue.write_buffer(&self.uniform, 0, &f32s_to_bytes(&u));
 
         let planes = frustum_planes(&f.view_proj);
@@ -585,6 +644,19 @@ impl WorldRenderer {
             }
             queue.write_buffer(&self.offsets, 0, &data);
         }
+        // Outline edges: 12 per box.
+        let mut edges: Vec<f32> = Vec::new();
+        for b in f.outline.iter().take(16) {
+            let c = |i: usize| [if i & 1 != 0 { b[3] } else { b[0] }, if i & 2 != 0 { b[4] } else { b[1] }, if i & 4 != 0 { b[5] } else { b[2] }];
+            for (i, j) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+                edges.extend(c(i));
+                edges.extend(c(j));
+            }
+        }
+        self.line_count = (edges.len() / 6) as u32;
+        if !edges.is_empty() {
+            queue.write_buffer(&self.line_buf, 0, &f32s_to_bytes(&edges));
+        }
         self.stats.sections = self.sections.len();
         self.stats.drawn_sections = visible.len();
         let (fu, fc) = self.face_arena.bytes();
@@ -604,6 +676,13 @@ impl WorldRenderer {
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
         for layer in 0..3 {
+            // The block outline goes after the opaque layers and before translucent, like vanilla.
+            if layer == 2 && self.line_count > 0 {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_bind_group(1, &self.offsets_group, &[0]);
+                pass.set_vertex_buffer(0, self.line_buf.slice(..));
+                pass.draw(0..6, 0..self.line_count);
+            }
             // Opaque layers front to back helps early depth rejection; translucent back to front.
             let sections = || -> Box<dyn Iterator<Item = (&GpuSection, u32)>> {
                 let it = order.iter().filter_map(|(k, off)| self.sections.get(k).map(|s| (s, *off)));

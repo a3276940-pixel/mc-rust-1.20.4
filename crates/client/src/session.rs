@@ -587,6 +587,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         }
         C::GameEvent(_)
         | C::UpdateAttributes(_)
+        | C::BlockChangedAck(_)
         | C::SetEntityMotion(_)
         | C::BundleDelimiter(_)
         | C::PluginMessage(_)
