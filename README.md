@@ -2,11 +2,11 @@
 
 A Minecraft: Java Edition **1.20.4 (protocol 765)** client in Rust, targeting iPadOS
 (`aarch64-apple-ios`, Metal via wgpu) with a Windows/Linux desktop build for debugging.
-No Mojang assets or code are bundled: textures, models and sounds will be read at runtime from
-the user's own 1.20.4 client jar (step 3).
+No Mojang assets or code are bundled: textures, models and sounds are read at runtime from
+the user's own 1.20.4 client jar.
 
-**Status: steps 1 (protocol) and 2 (world) done, plus vanilla-style menus.** See
-[docs/STEP1.md](docs/STEP1.md), [docs/STEP2.md](docs/STEP2.md) and [docs/FRONTEND.md](docs/FRONTEND.md) for what
+**Status: steps 1 (protocol), 2 (world) and 3 (rendering, desktop-verified) done, plus vanilla-style menus.** See
+[docs/STEP1.md](docs/STEP1.md), [docs/STEP2.md](docs/STEP2.md), [docs/STEP3.md](docs/STEP3.md) and [docs/FRONTEND.md](docs/FRONTEND.md) for what
 works, what is stubbed, and measurements.
 
 ## Layout
@@ -18,14 +18,15 @@ works, what is stubbed, and measurements.
 | `crates/platform` (`mc-platform`) | traits for logging and HTTPS (`Platform`, `HttpClient`) | traits only |
 | `crates/client` (`mc-client`) | connection state machine, login/configuration/play handling, session thread, accounts | no |
 | `crates/assets` (`mc-assets`) | reads the user's jar at runtime: zip, PNG, bitmap font, language, splashes | no |
-| `crates/render` (`mc-render`) | wgpu renderer: GUI quads, title panorama, offscreen screenshots | no |
+| `crates/mesh` (`mc-mesh`) | block models and atlas from the jar, section meshing (greedy faces, tints, light, fluids), worker threads | no |
+| `crates/render` (`mc-render`) | wgpu renderer: world pass (pooled section buffers, 3 layers, fog, frustum culling), GUI quads, title panorama, offscreen screenshots | no |
 | `crates/app` (`mc-app`) | vanilla-style screens, server list, connection flow; shared by desktop and iOS | no |
 | `crates/desktop` (`mc-rs`, `mcc`) | winit window and headless debug CLI for Windows/Linux | desktop impl |
 | `crates/ffi` (`libmcclient.a`) | C ABI over `mc-client` for the iOS shell | — |
 | `ios/` | Objective-C shell: CAMetalLayer view, touch, keyboard, jar import; `build-ipa.sh` | iOS impl |
 | `testdata/` | captured chunk packets (vanilla 1.20.4 and MCHPRS) | — |
 
-Planned for later steps: world rendering in `crates/render`, `crates/input`.
+Planned for later steps: `crates/input` (step 4).
 
 ## Dependencies (and why)
 
