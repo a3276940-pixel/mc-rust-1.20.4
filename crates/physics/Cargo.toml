@@ -1,0 +1,10 @@
+[package]
+name = "mc-physics"
+description = "Vanilla 1.20.4 player movement: voxel-shape collision, step-up, friction, fluids, climbing"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mc-world.workspace = true

@@ -4,8 +4,13 @@
 //!   mc-rs --screenshot OUT.png [--size WxH] [--script "click X Y; wait MS; type TEXT; key enter"]
 //!
 //! Script coordinates are GUI pixels. Screenshot mode renders offscreen; no window opens.
+//! Movement steps: `keydown w|a|s|d|space|shift|ctrl`, `keyup ...`, `look DX DY` (mouse
+//! pixels), `log` (print the player state).
+//!
+//! In the window, WASD (by physical key position, so any keyboard layout works), space,
+//! shift and ctrl move; the mouse is captured in game; F3 toggles the debug overlay.
 
-use mc_app::{App, AppConfig, Input, Key};
+use mc_app::{App, AppConfig, GameKey, Input, Key};
 use mc_assets::Assets;
 use mc_platform::{Level, Platform};
 use mc_render::{Gpu, Renderer};
@@ -14,10 +19,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{Key as WKey, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::keyboard::{Key as WKey, KeyCode, NamedKey, PhysicalKey};
+use winit::window::{CursorGrabMode, Window, WindowId};
 
 struct Log(Instant);
 
@@ -120,6 +125,12 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
             app.input(Input::PointerUp { x: p(x2), y: p(y2) });
         }
         ["wait", ms] => return Duration::from_millis(ms.parse().unwrap_or(0)),
+        ["keydown" | "keyup", k] => {
+            let key = game_key_named(k).unwrap_or_else(|| fail(&format!("unknown game key {k}")));
+            app.input(Input::GameKey { key, down: parts[0] == "keydown" });
+        }
+        ["look", dx, dy] => app.input(Input::MouseLook { dx: dx.parse().unwrap_or(0.0), dy: dy.parse().unwrap_or(0.0) }),
+        ["log"] => eprintln!("{}", app.debug_player().unwrap_or_else(|| "no player".into())),
         ["type", ..] => app.input(Input::Text(step.trim_start()[4..].trim_start().to_owned())),
         ["key", k] => {
             let key = match *k {
@@ -130,6 +141,7 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
                 "up" => Key::Up,
                 "down" => Key::Down,
                 "chat" => Key::Chat,
+                "f3" => Key::Debug,
                 other => fail(&format!("unknown key {other}")),
             };
             app.input(Input::Key(key));
@@ -215,6 +227,8 @@ struct State {
     renderer: Renderer,
     app: App,
     cursor: PhysicalPosition<f64>,
+    /// The cursor is captured for mouse look.
+    grabbed: bool,
     frames: u32,
     fps_since: Instant,
 }
@@ -261,6 +275,7 @@ impl ApplicationHandler for Gui {
             renderer,
             app,
             cursor: PhysicalPosition::new(0.0, 0.0),
+            grabbed: false,
             frames: 0,
             fps_since: Instant::now(),
         });
@@ -280,6 +295,21 @@ impl ApplicationHandler for Gui {
                 s.app.input(Input::PointerMove { x: position.x as f32, y: position.y as f32 });
             }
             WindowEvent::CursorLeft { .. } => s.app.input(Input::PointerLeave),
+            WindowEvent::MouseInput { state, button: button @ (MouseButton::Left | MouseButton::Right), .. } if s.grabbed => {
+                s.app.input(Input::MouseButton { right: button == MouseButton::Right, down: state == ElementState::Pressed });
+            }
+            WindowEvent::Focused(false) => {
+                for k in [GameKey::Forward, GameKey::Back, GameKey::Left, GameKey::Right, GameKey::Jump, GameKey::Sneak, GameKey::Sprint] {
+                    s.app.input(Input::GameKey { key: k, down: false });
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if !s.app.wants_text_input() && matches!(event.physical_key, PhysicalKey::Code(c) if game_key_code(c).is_some()) => {
+                if let PhysicalKey::Code(c) = event.physical_key {
+                    if let Some(key) = game_key_code(c) {
+                        s.app.input(Input::GameKey { key, down: event.state == ElementState::Pressed });
+                    }
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 s.app.input(Input::PointerDown { x: s.cursor.x as f32, y: s.cursor.y as f32 });
             }
@@ -306,6 +336,7 @@ impl ApplicationHandler for Gui {
                     WKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
                     WKey::Named(NamedKey::Home) => Some(Key::Home),
                     WKey::Named(NamedKey::End) => Some(Key::End),
+                    WKey::Named(NamedKey::F3) => Some(Key::Debug),
                     _ => None,
                 };
                 if let Some(k) = named {
@@ -344,8 +375,27 @@ impl ApplicationHandler for Gui {
                 if s.app.wants_quit() {
                     el.exit();
                 }
+                let grab = s.app.wants_mouse_grab() && s.window.has_focus();
+                if grab != s.grabbed {
+                    s.grabbed = grab;
+                    if grab {
+                        // Locked is not available on Windows; confining and reading raw motion works.
+                        let _ = s.window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| s.window.set_cursor_grab(CursorGrabMode::Confined));
+                    } else {
+                        let _ = s.window.set_cursor_grab(CursorGrabMode::None);
+                    }
+                    s.window.set_cursor_visible(!grab);
+                }
             }
             _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        if let (Some(s), DeviceEvent::MouseMotion { delta }) = (&mut self.state, event) {
+            if s.grabbed {
+                s.app.input(Input::MouseLook { dx: delta.0 as f32, dy: delta.1 as f32 });
+            }
         }
     }
 
@@ -354,4 +404,31 @@ impl ApplicationHandler for Gui {
             s.window.request_redraw();
         }
     }
+}
+
+fn game_key_named(k: &str) -> Option<GameKey> {
+    Some(match k {
+        "w" => GameKey::Forward,
+        "s" => GameKey::Back,
+        "a" => GameKey::Left,
+        "d" => GameKey::Right,
+        "space" => GameKey::Jump,
+        "shift" => GameKey::Sneak,
+        "ctrl" => GameKey::Sprint,
+        _ => return None,
+    })
+}
+
+/// Vanilla's default movement keys, by physical position.
+fn game_key_code(code: KeyCode) -> Option<GameKey> {
+    Some(match code {
+        KeyCode::KeyW => GameKey::Forward,
+        KeyCode::KeyS => GameKey::Back,
+        KeyCode::KeyA => GameKey::Left,
+        KeyCode::KeyD => GameKey::Right,
+        KeyCode::Space => GameKey::Jump,
+        KeyCode::ShiftLeft => GameKey::Sneak,
+        KeyCode::ControlLeft => GameKey::Sprint,
+        _ => return None,
+    })
 }

@@ -60,6 +60,60 @@ static NSString *FindJar(void) {
     return best;
 }
 
+// ---- Hardware keyboard while playing ----
+
+// Movement keys by HID usage (physical position, so any layout works): 0 forward, 1 back,
+// 2 left, 3 right, 4 jump, 5 sneak, 6 sprint (see mcc_app_game_key).
+static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
+    switch (p.key.keyCode) {
+        case UIKeyboardHIDUsageKeyboardW: return 0;
+        case UIKeyboardHIDUsageKeyboardS: return 1;
+        case UIKeyboardHIDUsageKeyboardA: return 2;
+        case UIKeyboardHIDUsageKeyboardD: return 3;
+        case UIKeyboardHIDUsageKeyboardSpacebar: return 4;
+        case UIKeyboardHIDUsageKeyboardLeftShift: return 5;
+        case UIKeyboardHIDUsageKeyboardLeftControl: return 6;
+        default: return -1;
+    }
+}
+
+// First responder while no text field is focused: receives key presses without bringing up the
+// on-screen keyboard (it doesn't adopt UIKeyInput). Its superview, the GameView, still sees
+// the Esc and arrow key commands through the responder chain.
+@interface KeyCatcher : UIView
+@property(nonatomic, assign) McApp *app;
+@end
+
+@implementation KeyCatcher
+
+- (BOOL)canBecomeFirstResponder { return YES; }
+
+- (BOOL)sendPresses:(NSSet<UIPress *> *)presses down:(bool)down {
+    BOOL handled = NO;
+    if (@available(iOS 13.4, *)) {
+        for (UIPress *p in presses) {
+            int k = p.key ? GameKeyFor(p) : -1;
+            if (k >= 0 && self.app) {
+                mcc_app_game_key(self.app, k, down);
+                handled = YES;
+            }
+        }
+    }
+    return handled;
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)e {
+    if (![self sendPresses:presses down:true]) [super pressesBegan:presses withEvent:e];
+}
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)e {
+    if (![self sendPresses:presses down:false]) [super pressesEnded:presses withEvent:e];
+}
+- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)e {
+    if (![self sendPresses:presses down:false]) [super pressesCancelled:presses withEvent:e];
+}
+
+@end
+
 // ---- Metal view ----
 
 @interface GameView : UIView <UIKeyInput>
@@ -94,7 +148,8 @@ static NSString *FindJar(void) {
     CGFloat s = [self pixelScale];
     for (UITouch *t in touches) {
         CGPoint p = [t locationInView:self];
-        mcc_app_touch(self.app, phase, (float)(p.x * s), (float)(p.y * s));
+        // The UITouch object stays the same for one finger from began to ended: use it as the id.
+        mcc_app_touch(self.app, (uint64_t)(uintptr_t)t, phase, (float)(p.x * s), (float)(p.y * s));
     }
 }
 
@@ -143,6 +198,7 @@ static NSString *FindJar(void) {
 
 @interface RootViewController : UIViewController <UIDocumentPickerDelegate, UITextFieldDelegate>
 @property(nonatomic, strong) GameView *gameView;
+@property(nonatomic, strong) KeyCatcher *keyCatcher;
 @property(nonatomic, strong) CADisplayLink *displayLink;
 @property(nonatomic, strong) UIScrollView *launcher;
 @property(nonatomic, strong) UILabel *jarLabel;
@@ -159,6 +215,8 @@ static NSString *FindJar(void) {
     self.gameView = [[GameView alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.gameView.backgroundColor = UIColor.blackColor;
     self.gameView.multipleTouchEnabled = YES;
+    self.keyCatcher = [[KeyCatcher alloc] initWithFrame:CGRectZero];
+    [self.gameView addSubview:self.keyCatcher];
     self.view = self.gameView;
 }
 
@@ -302,6 +360,7 @@ static NSString *FindJar(void) {
         return;
     }
     self.gameView.app = app;
+    self.keyCatcher.app = app;
     self.launcher.hidden = YES;
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
@@ -312,9 +371,11 @@ static NSString *FindJar(void) {
     McApp *app = self.gameView.app;
     if (!app) return;
     mcc_app_frame(app);
+    // Text fields take the keyboard (GameView adopts UIKeyInput); otherwise the key catcher
+    // gets hardware key presses for movement without showing the on-screen keyboard.
     BOOL wants = mcc_app_wants_keyboard(app);
     if (wants && !self.gameView.isFirstResponder) [self.gameView becomeFirstResponder];
-    if (!wants && self.gameView.isFirstResponder) [self.gameView resignFirstResponder];
+    if (!wants && !self.keyCatcher.isFirstResponder) [self.keyCatcher becomeFirstResponder];
 }
 
 - (void)shareLog {

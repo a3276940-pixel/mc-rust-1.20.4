@@ -31,6 +31,9 @@ pub struct SessionConfig {
     pub read_timeout: Duration,
     /// Resolves translation keys in chat and kick messages (the client's language file).
     pub translator: Option<Translator>,
+    /// The app simulates the player: the session then neither confirms teleports nor sends
+    /// positions itself, and passes Synchronize Player Position on as [`Event::SyncPosition`].
+    pub app_moves_player: bool,
 }
 
 /// Translation callback: key + flattened arguments -> text.
@@ -63,6 +66,7 @@ impl SessionConfig {
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(30),
             translator: None,
+            app_moves_player: false,
         }
     }
 }
@@ -73,9 +77,17 @@ pub enum Event {
     /// Registry codec received during configuration (dimension heights, biomes; see mc-world).
     Registries { codec: Arc<Nbt> },
     Joined { entity_id: i32, dimension: String, dimension_type: String, game_mode: u8, view_distance: i32 },
-    Respawned { dimension: String, dimension_type: String },
-    /// Position after a server teleport (already confirmed).
+    Respawned { dimension: String, dimension_type: String, game_mode: u8 },
+    /// Position after a server teleport (already confirmed). Not sent with `app_moves_player`.
     Teleported { pos: [f64; 3], rot: [f32; 2] },
+    /// Synchronize Player Position for the app to apply and confirm (`app_moves_player`).
+    SyncPosition(play::SyncPosition),
+    GameMode(u8),
+    Abilities(play::CPlayerAbilities),
+    /// Attributes of the player's own entity.
+    Attributes(Vec<play::AttributeSnapshot>),
+    /// Velocity set by the server for the player's own entity, in blocks per tick.
+    Velocity([f64; 3]),
     /// Full Chunk Data and Update Light body (including the x/z header), for the world module.
     ChunkLoaded { x: i32, z: i32, body: Vec<u8> },
     ChunkUnloaded { x: i32, z: i32 },
@@ -223,6 +235,8 @@ struct Ctx<'a> {
     /// True once the first teleport arrived; before that we must not send movement.
     positioned: bool,
     ticks: u64,
+    /// The player's entity id (from Login).
+    entity_id: i32,
 }
 
 impl Ctx<'_> {
@@ -285,6 +299,7 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
         rot: [0.0; 2],
         positioned: false,
         ticks: 0,
+        entity_id: 0,
     };
     enter_configuration(&ctx)?;
 
@@ -339,7 +354,7 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
 fn tick(ctx: &mut Ctx) -> Result<(), ClientError> {
     ctx.ticks += 1;
     // Vanilla sends a position at least once every 20 ticks even when idle.
-    if ctx.state == State::Play && ctx.positioned && ctx.ticks % 20 == 0 {
+    if ctx.state == State::Play && ctx.positioned && !ctx.cfg.app_moves_player && ctx.ticks % 20 == 0 {
         ctx.send(&play::SetPlayerPosition { x: ctx.pos[0], y: ctx.pos[1], z: ctx.pos[2], on_ground: true })?;
     }
     Ok(())
@@ -482,6 +497,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 ),
             );
             // Vanilla re-sends client information after Login; harmless and keeps view distance in sync.
+            ctx.entity_id = l.entity_id;
             ctx.send(&play::SClientInformation(ctx.cfg.client_info.clone()))?;
             ctx.emit(Event::Joined {
                 entity_id: l.entity_id,
@@ -490,6 +506,10 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 game_mode: l.spawn.game_mode,
                 view_distance: l.view_distance,
             });
+        }
+        C::SyncPosition(t) if ctx.cfg.app_moves_player => {
+            ctx.positioned = true;
+            ctx.emit(Event::SyncPosition(t));
         }
         C::SyncPosition(t) => {
             let (pos, rot) = t.apply(ctx.pos, ctx.rot);
@@ -544,7 +564,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         }
         C::Respawn(r) => {
             ctx.log(Level::Info, &format!("respawned in {}", r.spawn.dimension_name));
-            ctx.emit(Event::Respawned { dimension: r.spawn.dimension_name, dimension_type: r.spawn.dimension_type });
+            ctx.emit(Event::Respawned { dimension: r.spawn.dimension_name, dimension_type: r.spawn.dimension_type, game_mode: r.spawn.game_mode });
         }
         C::SetCenterChunk(c) => ctx.emit(Event::CenterChunk { x: c.x, z: c.z }),
         C::StartConfiguration(_) => {
@@ -559,7 +579,15 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 ctx.send(&play::SResourcePackResponse(config::ResourcePackResponse { uuid: pack.uuid, result }))?;
             }
         }
+        C::GameEvent(e) if e.event == play::GameEvent::CHANGE_GAME_MODE => ctx.emit(Event::GameMode(e.value as u8)),
+        C::PlayerAbilities(a) => ctx.emit(Event::Abilities(a)),
+        C::UpdateAttributes(a) if a.entity_id == ctx.entity_id => ctx.emit(Event::Attributes(a.attributes)),
+        C::SetEntityMotion(m) if m.entity_id == ctx.entity_id => {
+            ctx.emit(Event::Velocity(m.velocity.map(|v| v as f64 / 8000.0)));
+        }
         C::GameEvent(_)
+        | C::UpdateAttributes(_)
+        | C::SetEntityMotion(_)
         | C::BundleDelimiter(_)
         | C::PluginMessage(_)
         | C::RemoveResourcePack(_)

@@ -201,6 +201,100 @@ impl Packet for Login {
 
 scalar_packet!(Ping(i32), 0x33, i32);
 
+/// Player Abilities (clientbound): invulnerable 0x01, flying 0x02, may fly 0x04, instabuild
+/// 0x08; fly speed (0.05 default) and walk speed (field-of-view modifier, 0.1 default).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CPlayerAbilities {
+    pub flags: u8,
+    pub flying_speed: f32,
+    pub walking_speed: f32,
+}
+
+impl CPlayerAbilities {
+    pub const INVULNERABLE: u8 = 0x01;
+    pub const FLYING: u8 = 0x02;
+    pub const MAY_FLY: u8 = 0x04;
+    pub const INSTABUILD: u8 = 0x08;
+}
+
+impl Packet for CPlayerAbilities {
+    const ID: i32 = 0x36;
+    fn encode(&self, w: &mut Writer) {
+        w.u8(self.flags).f32(self.flying_speed).f32(self.walking_speed);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(CPlayerAbilities { flags: r.u8()?, flying_speed: r.f32()?, walking_speed: r.f32()? })
+    }
+}
+
+/// Set Entity Velocity, in 1/8000 block per tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetEntityMotion {
+    pub entity_id: i32,
+    pub velocity: [i16; 3],
+}
+
+impl Packet for SetEntityMotion {
+    const ID: i32 = 0x58;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.entity_id).i16(self.velocity[0]).i16(self.velocity[1]).i16(self.velocity[2]);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetEntityMotion { entity_id: r.varint()?, velocity: [r.i16()?, r.i16()?, r.i16()?] })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttributeModifier {
+    pub uuid: u128,
+    pub amount: f64,
+    /// 0 add, 1 multiply base, 2 multiply total.
+    pub operation: u8,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttributeSnapshot {
+    pub key: String,
+    pub base: f64,
+    pub modifiers: Vec<AttributeModifier>,
+}
+
+/// Update Attributes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpdateAttributes {
+    pub entity_id: i32,
+    pub attributes: Vec<AttributeSnapshot>,
+}
+
+impl Packet for UpdateAttributes {
+    const ID: i32 = 0x71;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.entity_id).varint(self.attributes.len() as i32);
+        for a in &self.attributes {
+            w.string(&a.key).f64(a.base).varint(a.modifiers.len() as i32);
+            for m in &a.modifiers {
+                w.uuid(m.uuid).f64(m.amount).u8(m.operation);
+            }
+        }
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let entity_id = r.varint()?;
+        let n = r.varint()?.max(0) as usize;
+        let mut attributes = Vec::with_capacity(n.min(64));
+        for _ in 0..n {
+            let key = r.identifier()?;
+            let base = r.f64()?;
+            let m = r.varint()?.max(0) as usize;
+            let mut modifiers = Vec::with_capacity(m.min(64));
+            for _ in 0..m {
+                modifiers.push(AttributeModifier { uuid: r.uuid()?, amount: r.f64()?, operation: r.u8()? });
+            }
+            attributes.push(AttributeSnapshot { key, base, modifiers });
+        }
+        Ok(UpdateAttributes { entity_id, attributes })
+    }
+}
+
 /// Synchronize Player Position. Flags mark which fields are relative.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SyncPosition {
@@ -480,6 +574,9 @@ packet_enum!(Clientbound {
     SystemChat(SystemChat),
     PlayerChat(PlayerChat),
     DisguisedChat(DisguisedChat),
+    PlayerAbilities(CPlayerAbilities),
+    SetEntityMotion(SetEntityMotion),
+    UpdateAttributes(UpdateAttributes),
 });
 
 impl Clientbound {
@@ -640,6 +737,38 @@ impl Packet for SetPlayerRotation {
 }
 
 scalar_packet!(SetPlayerOnGround(bool), 0x1A, bool);
+
+// Player Abilities (serverbound): only the flying bit (0x02) is read by the server.
+scalar_packet!(SPlayerAbilities(u8), 0x20, u8);
+
+/// Player Command: sneaking, sprinting, leaving a bed, horse jumps, elytra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerCommand {
+    pub entity_id: i32,
+    pub action: i32,
+    /// Horse jump strength (0..100); 0 otherwise.
+    pub data: i32,
+}
+
+impl PlayerCommand {
+    pub const PRESS_SHIFT_KEY: i32 = 0;
+    pub const RELEASE_SHIFT_KEY: i32 = 1;
+    pub const STOP_SLEEPING: i32 = 2;
+    pub const START_SPRINTING: i32 = 3;
+    pub const STOP_SPRINTING: i32 = 4;
+    pub const START_FALL_FLYING: i32 = 8;
+}
+
+impl Packet for PlayerCommand {
+    const ID: i32 = 0x22;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.entity_id).varint(self.action).varint(self.data);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(PlayerCommand { entity_id: r.varint()?, action: r.varint()?, data: r.varint()? })
+    }
+}
+
 scalar_packet!(Pong(i32), 0x24, i32);
 wrapper_packet!(SResourcePackResponse(ResourcePackResponse), 0x28);
 
@@ -656,6 +785,8 @@ packet_enum!(
         SetPlayerPosition(SetPlayerPosition),
         SetPlayerPositionRotation(SetPlayerPositionRotation),
         SetPlayerOnGround(SetPlayerOnGround),
+        PlayerAbilities(SPlayerAbilities),
+        PlayerCommand(PlayerCommand),
         Pong(Pong),
         ResourcePackResponse(SResourcePackResponse),
     }
@@ -690,6 +821,16 @@ mod tests {
         round_trip(UnloadChunk { x: -3, z: 7 });
         round_trip(GameEvent { event: GameEvent::WAIT_FOR_CHUNKS, value: 0.0 });
         round_trip(CKeepAlive(123));
+        round_trip(CPlayerAbilities { flags: CPlayerAbilities::MAY_FLY | CPlayerAbilities::FLYING, flying_speed: 0.05, walking_speed: 0.1 });
+        round_trip(SetEntityMotion { entity_id: 5, velocity: [-120, 3360, 0] });
+        round_trip(UpdateAttributes {
+            entity_id: 5,
+            attributes: vec![AttributeSnapshot {
+                key: "minecraft:generic.movement_speed".into(),
+                base: 0.1,
+                modifiers: vec![AttributeModifier { uuid: 0x662A6B8D_DA3E_4C1C_8813_96EA6097278D, amount: 0.3, operation: 2 }],
+            }],
+        });
         round_trip(ChunkData { x: 1, z: -1, data: vec![10, 0, 0] });
         round_trip(Login {
             entity_id: 17,
@@ -737,6 +878,8 @@ mod tests {
         round_trip(ChatMessage { message: "привет".into(), timestamp: 3, salt: 4 });
         round_trip(ChunkBatchReceived(9.5));
         round_trip(ClientCommand(0));
+        round_trip(SPlayerAbilities(CPlayerAbilities::FLYING));
+        round_trip(PlayerCommand { entity_id: 42, action: PlayerCommand::START_SPRINTING, data: 0 });
         round_trip(SClientInformation(ClientInformation::default()));
         round_trip(AcknowledgeConfiguration);
         round_trip(SKeepAlive(-9));

@@ -1,7 +1,7 @@
 //! C ABI for the full app on iOS: the shell owns a `CAMetalLayer`, a display link, touches and
 //! the keyboard; everything else runs here. Header: `ios/mcclient.h`.
 
-use mc_app::{App, AppConfig, Input, Key};
+use mc_app::{App, AppConfig, GameKey, Input, Key, TouchPhase};
 use mc_assets::Assets;
 use mc_platform::{Level, Platform};
 use mc_render::{Gpu, Renderer};
@@ -198,24 +198,42 @@ pub unsafe extern "C" fn mcc_app_frame(a: *mut McApp) {
     }
 }
 
-/// Touch in drawable pixels. phase: 0 began, 1 moved, 2 ended, 3 cancelled.
+/// One finger, in drawable pixels. `id` identifies the finger from began to ended (several can
+/// be down at once). phase: 0 began, 1 moved, 2 ended, 3 cancelled.
 ///
 /// # Safety
 /// `a` must come from `mcc_app_create`.
 #[no_mangle]
-pub unsafe extern "C" fn mcc_app_touch(a: *mut McApp, phase: i32, x: f32, y: f32) {
+pub unsafe extern "C" fn mcc_app_touch(a: *mut McApp, id: u64, phase: i32, x: f32, y: f32) {
     let Some(a) = a.as_mut() else { return };
-    let ev = match phase {
-        0 => Input::PointerDown { x, y },
-        1 => Input::PointerMove { x, y },
-        2 => Input::PointerUp { x, y },
-        _ => Input::PointerLeave,
+    let phase = match phase {
+        0 => TouchPhase::Began,
+        1 => TouchPhase::Moved,
+        2 => TouchPhase::Ended,
+        _ => TouchPhase::Cancelled,
     };
-    a.app.input(ev);
-    if phase >= 2 {
-        // No hover on touch screens: forget the pointer so buttons don't stay highlighted.
-        a.app.input(Input::PointerLeave);
-    }
+    a.app.input(Input::Touch { id, phase, x, y });
+}
+
+/// Movement key from a hardware keyboard: 0 forward, 1 back, 2 left, 3 right, 4 jump, 5 sneak,
+/// 6 sprint.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_game_key(a: *mut McApp, key: i32, down: bool) {
+    let Some(a) = a.as_mut() else { return };
+    let key = match key {
+        0 => GameKey::Forward,
+        1 => GameKey::Back,
+        2 => GameKey::Left,
+        3 => GameKey::Right,
+        4 => GameKey::Jump,
+        5 => GameKey::Sneak,
+        6 => GameKey::Sprint,
+        _ => return,
+    };
+    a.app.input(Input::GameKey { key, down });
 }
 
 /// Typed text (UTF-8) from the keyboard.

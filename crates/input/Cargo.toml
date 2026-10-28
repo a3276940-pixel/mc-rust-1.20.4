@@ -1,0 +1,9 @@
+[package]
+name = "mc-input"
+description = "Platform-independent game input: held keys and touch controls (joystick, buttons, look drag, tap and long-press gestures)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

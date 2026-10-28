@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub struct RegistryInfo {
     /// Dimension type name -> (min_y, height).
     pub dimension_types: HashMap<String, (i32, i32)>,
+    /// Dimension types flagged `ultrawarm` (the Nether): lava flows faster and pushes harder.
+    pub ultra_warm: Vec<String>,
     /// Biome names indexed by network id.
     pub biomes: Vec<String>,
     /// Chat types by network id: (translation key, parameter names like "sender"/"content").
@@ -86,6 +88,9 @@ impl RegistryInfo {
             let get = |k| el.and_then(|e| e.get(k)).and_then(Nbt::as_i64);
             if let (Some(min_y), Some(height)) = (get("min_y"), get("height")) {
                 info.dimension_types.insert(name.to_owned(), (min_y as i32, height as i32));
+            }
+            if get("ultrawarm") == Some(1) {
+                info.ultra_warm.push(name.to_owned());
             }
         }
         let mut biomes: Vec<(i64, &str, BiomeClimate)> =

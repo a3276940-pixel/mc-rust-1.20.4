@@ -9,6 +9,9 @@ mod view;
 pub mod widgets;
 
 use gfx::{Gfx, Sprite};
+pub use mc_input::GameKey;
+use mc_input::{Keys, TouchControls};
+use mc_physics::{Outgoing, Player};
 use mc_assets::{Assets, Lang};
 use mc_client::{Account, Event, Session, SessionConfig, Translator};
 use mc_platform::{Level, Platform};
@@ -37,6 +40,16 @@ pub enum Key {
     End,
     /// Opens chat in game (T on desktop).
     Chat,
+    /// Toggles the debug overlay (F3).
+    Debug,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TouchPhase {
+    Began,
+    Moved,
+    Ended,
+    Cancelled,
 }
 
 /// Input in physical pixels. Touch taps arrive as PointerDown/PointerUp.
@@ -49,6 +62,14 @@ pub enum Input {
     Scroll { lines: f32 },
     Text(String),
     Key(Key),
+    /// A finger on a touch screen (several can be down at once).
+    Touch { id: u64, phase: TouchPhase, x: f32, y: f32 },
+    /// A movement key went down or up.
+    GameKey { key: GameKey, down: bool },
+    /// Relative mouse motion in pixels while the cursor is captured (desktop).
+    MouseLook { dx: f32, dy: f32 },
+    /// Mouse button while the cursor is captured: left attacks, right uses.
+    MouseButton { right: bool, down: bool },
 }
 
 pub struct AppConfig {
@@ -67,14 +88,64 @@ pub(crate) struct Game {
     pub terrain_ready: bool,
     pub registry: RegistryInfo,
     pub world: World,
-    pub pos: Option<[f64; 3]>,
     pub chat: Vec<(String, Instant)>,
     pub dimension: String,
-    /// Camera rotation in degrees (Minecraft convention); set by server teleports and dragging.
-    pub yaw: f32,
-    pub pitch: f32,
-    rot_sent: (f32, f32),
-    rot_sent_at: Instant,
+    pub dimension_type: String,
+    pub entity_id: i32,
+    /// The local player, once the server has positioned it.
+    pub player: Option<Player>,
+    pub game_mode: u8,
+    abilities: Option<play::CPlayerAbilities>,
+    food: i32,
+    /// Unspent frame time towards the next 50 ms tick.
+    tick_acc: f32,
+    /// Smoothed camera eye height (vanilla `Camera.eyeHeight`), this and last tick.
+    eye: (f32, f32),
+}
+
+impl Game {
+    pub fn pos(&self) -> Option<[f64; 3]> {
+        self.player.as_ref().map(|p| p.pos)
+    }
+
+    /// Push game mode, abilities, food and dimension facts into the physics player.
+    fn configure_player(&mut self) {
+        let ultra_warm = self.registry.ultra_warm.contains(&self.dimension_type);
+        let Some(p) = &mut self.player else { return };
+        p.spectator = self.game_mode == 3;
+        p.food = self.food;
+        p.min_y = self.world.shape.min_y;
+        p.ultra_warm = ultra_warm;
+        if let Some(a) = self.abilities {
+            use play::CPlayerAbilities as A;
+            p.abilities = mc_physics::Abilities {
+                invulnerable: a.flags & A::INVULNERABLE != 0,
+                flying: a.flags & A::FLYING != 0,
+                may_fly: a.flags & A::MAY_FLY != 0,
+                instabuild: a.flags & A::INSTABUILD != 0,
+                flying_speed: a.flying_speed,
+                walking_speed: a.walking_speed,
+            };
+        }
+    }
+
+    fn send_outgoing(&self, o: Outgoing) {
+        if std::env::var_os("MCRS_TRACE_MOVES").is_some() {
+            eprintln!("send {o:?}");
+        }
+        let s = &self.session;
+        let r = match o {
+            Outgoing::Position { pos, on_ground } => s.send(&play::SetPlayerPosition { x: pos[0], y: pos[1], z: pos[2], on_ground }),
+            Outgoing::PositionRotation { pos, yaw, pitch, on_ground } => {
+                s.send(&play::SetPlayerPositionRotation { x: pos[0], y: pos[1], z: pos[2], yaw, pitch, on_ground })
+            }
+            Outgoing::Rotation { yaw, pitch, on_ground } => s.send(&play::SetPlayerRotation { yaw, pitch, on_ground }),
+            Outgoing::OnGround(g) => s.send(&play::SetPlayerOnGround(g)),
+            Outgoing::Command(action) => s.send(&play::PlayerCommand { entity_id: self.entity_id, action, data: 0 }),
+            Outgoing::Abilities(flags) => s.send(&play::SPlayerAbilities(flags)),
+        };
+        let _ = r;
+    }
 }
 
 pub struct App {
@@ -109,10 +180,24 @@ pub struct App {
     pub(crate) view: WorldView,
     /// Pointer position (GUI px) while dragging to look around in game.
     look_drag: Option<(f32, f32)>,
+    /// Held movement keys and the touch controls.
+    keys: Keys,
+    pub(crate) touch: TouchControls,
+    /// The touch that acts as the pointer on menus and on-screen buttons.
+    primary_touch: Option<u64>,
+    pub(crate) show_debug: bool,
+    /// Attack/use requests from the mouse and touch gestures, handled on the next tick.
+    pub(crate) pending_actions: Vec<mc_input::Action>,
     /// Last frame's renderer statistics and smoothed frame rate, for the debug overlay.
     pub(crate) world_stats: mc_render::WorldStats,
     pub(crate) fps: f32,
 }
+
+/// Camera turn for touch and mouse drags: a full-width drag turns roughly 180 degrees.
+const TOUCH_DEGREES_PER_GUI_PX: f32 = 0.5;
+
+/// One game tick.
+const TICK: f32 = 0.05;
 
 /// Vanilla's automatic GUI scale: the largest integer keeping at least 320x240 GUI pixels.
 pub fn gui_scale(w: u32, h: u32) -> u32 {
@@ -172,6 +257,11 @@ impl App {
             render_distance,
             view,
             look_drag: None,
+            keys: Keys::default(),
+            touch: TouchControls::default(),
+            primary_touch: None,
+            show_debug: false,
+            pending_actions: Vec::new(),
             world_stats: Default::default(),
             fps: 0.0,
         })
@@ -200,10 +290,8 @@ impl App {
             Input::PointerMove { x, y } => {
                 let (gx, gy) = to_gui(x, y, self.scale);
                 self.mouse = Some((gx, gy));
-                if let (Some((lx, ly)), Some(g)) = (self.look_drag, &mut self.game) {
-                    // Half a degree per GUI pixel: a full-width drag turns roughly 180 degrees.
-                    g.yaw = (g.yaw + (gx - lx) * 0.5).rem_euclid(360.0);
-                    g.pitch = (g.pitch + (gy - ly) * 0.5).clamp(-90.0, 90.0);
+                if let Some((lx, ly)) = self.look_drag {
+                    self.turn((gx - lx) * TOUCH_DEGREES_PER_GUI_PX, (gy - ly) * TOUCH_DEGREES_PER_GUI_PX);
                     self.look_drag = Some((gx, gy));
                 }
             }
@@ -224,8 +312,100 @@ impl App {
             Input::PointerUp { .. } => self.look_drag = None,
             Input::Scroll { lines } => self.scroll(lines),
             Input::Text(t) => self.text(&t),
+            Input::Key(Key::Debug) => self.show_debug = !self.show_debug,
             Input::Key(k) => self.key(k),
+            Input::Touch { id, phase, x, y } => self.touch_event(id, phase, x, y),
+            Input::GameKey { key, down } => self.keys.set(key, down),
+            Input::MouseLook { dx, dy } => {
+                if matches!(self.screen, Screen::Game) {
+                    // Vanilla at the default sensitivity (0.5): 0.15 degrees per pixel.
+                    self.turn(dx * 0.15, dy * 0.15);
+                }
+            }
+            Input::MouseButton { right, down } => {
+                if down && matches!(self.screen, Screen::Game) {
+                    self.pending_actions.push(if right { mc_input::Action::Use } else { mc_input::Action::Attack });
+                }
+            }
         }
+    }
+
+    /// Multi-touch: in game, fingers drive the touch controls unless they land on an on-screen
+    /// button; elsewhere the first finger acts as the mouse pointer.
+    fn touch_event(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) {
+        let (gx, gy) = (x / self.scale, y / self.scale);
+        let t = self.start.elapsed().as_secs_f64();
+        match phase {
+            TouchPhase::Began => {
+                let in_game = matches!(self.screen, Screen::Game);
+                if in_game && !self.button_at(gx, gy) {
+                    self.taps += 1;
+                    self.touch.down(id, gx, gy, t);
+                } else if self.primary_touch.is_none() {
+                    self.primary_touch = Some(id);
+                    self.input(Input::PointerMove { x, y });
+                    self.input(Input::PointerDown { x, y });
+                }
+            }
+            TouchPhase::Moved => {
+                if self.primary_touch == Some(id) {
+                    self.input(Input::PointerMove { x, y });
+                } else {
+                    self.touch.moved(id, gx, gy);
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if self.primary_touch == Some(id) {
+                    self.primary_touch = None;
+                    self.input(Input::PointerUp { x, y });
+                    // No hover on touch screens: forget the pointer so buttons don't stay lit.
+                    self.input(Input::PointerLeave);
+                } else if phase == TouchPhase::Ended {
+                    self.touch.up(id, t);
+                } else {
+                    self.touch.cancel(id);
+                }
+            }
+        }
+    }
+
+    /// Turn the camera by degrees (positive pitch looks down), as `Entity.turn` does.
+    fn turn(&mut self, dyaw: f32, dpitch: f32) {
+        if let Some(p) = self.game.as_mut().and_then(|g| g.player.as_mut()) {
+            p.yaw += dyaw;
+            p.pitch = (p.pitch + dpitch).clamp(-90.0, 90.0);
+        }
+    }
+
+    /// One line of player state for scripted tests and logs.
+    pub fn debug_player(&self) -> Option<String> {
+        let g = self.game.as_ref()?;
+        let p = g.player.as_ref()?;
+        Some(format!(
+            "player pos {:.5} {:.5} {:.5} vel {:.5} {:.5} {:.5} yaw {:.1} pitch {:.1} on_ground {} sprinting {} crouching {} flying {} in_water {} game_mode {} below {} feet {} support {:?}",
+            p.pos[0],
+            p.pos[1],
+            p.pos[2],
+            p.vel[0],
+            p.vel[1],
+            p.vel[2],
+            p.yaw,
+            p.pitch,
+            p.on_ground,
+            p.sprinting,
+            p.is_crouching(),
+            p.abilities.flying,
+            p.is_in_water(),
+            g.game_mode,
+            g.world.block(p.pos[0].floor() as i32, p.pos[1].floor() as i32 - 1, p.pos[2].floor() as i32),
+            g.world.block(p.pos[0].floor() as i32, p.pos[1].floor() as i32, p.pos[2].floor() as i32),
+            p.supporting_block(),
+        ))
+    }
+
+    /// Whether the desktop should capture the mouse (in game, not on a touch device).
+    pub fn wants_mouse_grab(&self) -> bool {
+        !self.cfg.touch && matches!(self.screen, Screen::Game) && self.game.as_ref().is_some_and(|g| g.terrain_ready)
     }
 
     /// Advance and draw one frame for a framebuffer of `w` x `h` physical pixels.
@@ -246,15 +426,21 @@ impl App {
         self.world_stats = renderer.world_stats();
         self.poll_pings(renderer);
         self.poll_game(renderer);
+        self.touch.set_layout(self.gui_w, self.gui_h);
+        self.tick_game(dt);
         let mut d = DrawList::new(self.gui_w, self.gui_h);
         if let Some(g) = self.game.as_ref().filter(|g| g.terrain_ready) {
             if matches!(self.screen, Screen::Game | Screen::Pause | Screen::Chat { .. }) {
-                if let Some(p) = g.pos {
-                    let eye = [p[0], p[1] + 1.62, p[2]];
+                if let Some(p) = &g.player {
+                    // Interpolate between the last two ticks, like vanilla's partial tick.
+                    let k = (g.tick_acc / TICK).clamp(0.0, 1.0) as f64;
+                    let lerp = |a: f64, b: f64| a + (b - a) * k;
+                    let eye_h = g.eye.1 + (g.eye.0 - g.eye.1) * k as f32;
+                    let eye = [lerp(p.old_pos[0], p.pos[0]), lerp(p.old_pos[1], p.pos[1]) + eye_h as f64, lerp(p.old_pos[2], p.pos[2])];
                     let sky = self.sky_color(g);
                     let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
                     d.clear = [c(16), c(8), c(0)];
-                    d.world = Some(view::world_frame(eye, g.yaw, g.pitch, w as f32 / h.max(1) as f32, self.render_distance, sky));
+                    d.world = Some(view::world_frame(eye, p.yaw, p.pitch, w as f32 / h.max(1) as f32, self.render_distance, sky));
                 }
             }
         }
@@ -321,6 +507,7 @@ impl App {
         let lang = self.lang.clone();
         let mut cfg = SessionConfig::new(&host, port, Account::offline(&self.username));
         cfg.client_info.view_distance = self.render_distance as i8;
+        cfg.app_moves_player = true;
         cfg.translator = Some(Translator(Arc::new(move |key, args| {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             lang.format(key, &a)
@@ -333,13 +520,16 @@ impl App {
             terrain_ready: false,
             registry: RegistryInfo::default(),
             world: World::new(WorldShape::OVERWORLD, 8),
-            pos: None,
             chat: Vec::new(),
             dimension: String::new(),
-            yaw: 0.0,
-            pitch: 0.0,
-            rot_sent: (0.0, 0.0),
-            rot_sent_at: Instant::now(),
+            dimension_type: String::new(),
+            entity_id: 0,
+            player: None,
+            game_mode: 0,
+            abilities: None,
+            food: 20,
+            tick_acc: 0.0,
+            eye: (1.62, 1.62),
         });
         self.screen = Screen::Connecting { status: self.tr("connect.connecting") };
     }
@@ -381,26 +571,62 @@ impl App {
                     g.registry = RegistryInfo::from_codec(&codec);
                     self.view.set_registry(&g.registry);
                 }
-                Event::Joined { dimension, dimension_type, view_distance, .. } => {
+                Event::Joined { entity_id, dimension, dimension_type, view_distance, game_mode } => {
                     g.joined = true;
+                    g.entity_id = entity_id;
+                    g.game_mode = game_mode;
+                    g.player = None;
                     g.dimension = dimension;
+                    g.dimension_type = dimension_type.clone();
                     self.view.reset(renderer);
                     g.world = World::new(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD), view_distance);
                     if let Screen::Connecting { status } = &mut self.screen {
                         *status = self.lang.get("multiplayer.downloadingTerrain");
                     }
                 }
-                Event::Respawned { dimension, dimension_type } => {
+                Event::Respawned { dimension, dimension_type, game_mode } => {
                     g.dimension = dimension;
+                    g.game_mode = game_mode;
+                    g.dimension_type = dimension_type.clone();
+                    // A new LocalPlayer, as vanilla creates on respawn; the server positions it.
+                    g.player = None;
                     g.world.reset(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD));
                     g.terrain_ready = false;
                     self.view.reset(renderer);
                 }
-                Event::Teleported { pos, rot } => {
-                    g.pos = Some(pos);
-                    g.yaw = rot[0];
-                    g.pitch = rot[1];
-                    g.rot_sent = (rot[0], rot[1]);
+                Event::Teleported { .. } => {}
+                Event::SyncPosition(t) => {
+                    let first = g.player.is_none();
+                    let p = g.player.get_or_insert_with(|| Player::new([0.0; 3], 0.0, 0.0));
+                    let reply = p.apply_teleport([t.x, t.y, t.z], t.yaw, t.pitch, t.flags);
+                    self.platform.log(
+                        Level::Info,
+                        &format!("teleport {} to {:.3} {:.3} {:.3} flags {:#x} -> {:.3} {:.3} {:.3}", t.teleport_id, t.x, t.y, t.z, t.flags, p.pos[0], p.pos[1], p.pos[2]),
+                    );
+                    if first {
+                        g.eye = (p.eye_height(), p.eye_height());
+                    }
+                    g.configure_player();
+                    let _ = g.session.send(&play::ConfirmTeleport(t.teleport_id));
+                    g.send_outgoing(reply);
+                }
+                Event::GameMode(m) => {
+                    g.game_mode = m;
+                    g.configure_player();
+                }
+                Event::Abilities(a) => {
+                    g.abilities = Some(a);
+                    g.configure_player();
+                }
+                Event::Attributes(attrs) => {
+                    if let (Some(p), Some(a)) = (&mut g.player, attrs.iter().find(|a| a.key == "minecraft:generic.movement_speed")) {
+                        p.set_movement_speed_attribute(a.base, a.modifiers.iter().map(|m| (m.uuid, m.amount, m.operation)).collect());
+                    }
+                }
+                Event::Velocity(v) => {
+                    if let Some(p) = &mut g.player {
+                        p.vel = v;
+                    }
                 }
                 Event::CenterChunk { x, z } => g.world.set_center(x, z),
                 Event::ChunkLoaded { body, .. } => {
@@ -428,7 +654,11 @@ impl App {
                     let args: Vec<&str> = args.iter().map(String::as_str).collect();
                     g.push_chat(self.lang.format(&key, &args));
                 }
-                Event::Health { health, .. } => {
+                Event::Health { health, food } => {
+                    g.food = food;
+                    if let Some(p) = &mut g.player {
+                        p.food = food;
+                    }
                     // No death screen yet: respawn straight away.
                     if health <= 0.0 {
                         let _ = g.session.respawn();
@@ -437,19 +667,13 @@ impl App {
                 Event::Disconnected { reason } => ended = Some(reason),
             }
         }
-        if let Some(p) = g.pos {
+        if let Some(p) = g.pos() {
             let center = ((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4);
             self.view.update(&mut g.world, renderer, center);
         }
-        // Tell the server where we look (vanilla sends rotation at most once per tick).
-        if (g.yaw, g.pitch) != g.rot_sent && g.rot_sent_at.elapsed() >= Duration::from_millis(50) && g.pos.is_some() {
-            let _ = g.session.send(&play::SetPlayerRotation { yaw: g.yaw, pitch: g.pitch, on_ground: true });
-            g.rot_sent = (g.yaw, g.pitch);
-            g.rot_sent_at = Instant::now();
-        }
         // Vanilla leaves "Loading terrain..." once the player's chunk is present.
         if g.joined && !g.terrain_ready {
-            if let Some(p) = g.pos {
+            if let Some(p) = g.pos() {
                 if g.world.chunk((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4).is_some() {
                     g.terrain_ready = true;
                     if matches!(self.screen, Screen::Connecting { .. }) {
@@ -471,9 +695,56 @@ impl App {
 }
 
 impl App {
+    /// Run the 20 Hz client ticks this frame owes (at most 10, like vanilla) and apply the
+    /// camera drag from touch, which vanilla applies every frame rather than every tick.
+    fn tick_game(&mut self, dt: f32) {
+        let t = self.start.elapsed().as_secs_f64();
+        self.touch.update(t);
+        let (lx, ly) = self.touch.take_look();
+        if lx != 0.0 || ly != 0.0 {
+            self.turn(lx * TOUCH_DEGREES_PER_GUI_PX, ly * TOUCH_DEGREES_PER_GUI_PX);
+        }
+        let playing = matches!(self.screen, Screen::Game);
+        if !playing {
+            // Vanilla releases movement keys while a screen is open.
+            self.keys.clear();
+            self.touch.cancel_all();
+        }
+        let gestures = self.touch.take_actions();
+        self.pending_actions.extend(gestures);
+        let Some(g) = &mut self.game else { return };
+        if g.player.is_none() || !g.terrain_ready {
+            g.tick_acc = 0.0;
+            self.pending_actions.clear();
+            return;
+        }
+        let m = if playing { self.keys.movement().merge(self.touch.movement()) } else { mc_input::Movement::default() };
+        let input = mc_physics::Input { forward: m.forward, left: m.left, jump: m.jump, shift: m.sneak, sprint: m.sprint };
+        g.tick_acc += dt;
+        let mut ticks = 0;
+        while g.tick_acc >= TICK {
+            g.tick_acc -= TICK;
+            ticks += 1;
+            if ticks > 10 {
+                g.tick_acc = 0.0;
+                break;
+            }
+            let Some(p) = &mut g.player else { break };
+            let out = p.tick(&input, &g.world);
+            let eye = p.eye_height();
+            g.eye.1 = g.eye.0;
+            g.eye.0 += (eye - g.eye.0) * 0.5;
+            for o in out {
+                g.send_outgoing(o);
+            }
+        }
+        // Breaking and placing arrive in step 5; until then gestures are only counted.
+        self.pending_actions.clear();
+    }
+
     /// The sky colour of the biome the player stands in (plains blue if unknown).
     fn sky_color(&self, g: &Game) -> u32 {
-        let Some(p) = g.pos else { return 0x78A7FF };
+        let Some(p) = g.pos() else { return 0x78A7FF };
         let (x, y, z) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
         g.world
             .chunk(x >> 4, z >> 4)

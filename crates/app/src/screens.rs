@@ -44,6 +44,7 @@ enum Action {
     Disconnect,
     OpenChat,
     Pause,
+    ToggleDebug,
     Noop,
 }
 
@@ -131,6 +132,7 @@ impl App {
             Screen::Game => {
                 if self.cfg.touch {
                     vec![
+                        (Action::ToggleDebug, Button::new(w - 90.0, 4.0, 22.0, "F3")),
                         (Action::OpenChat, Button::new(w - 64.0, 4.0, 36.0, "Chat")),
                         (Action::Pause, Button::new(w - 24.0, 4.0, 20.0, "II")),
                     ]
@@ -257,6 +259,7 @@ impl App {
             }
             Action::OpenChat => self.screen = Screen::Chat { field: TextField::new("", 256).focused() },
             Action::Pause => self.screen = Screen::Pause,
+            Action::ToggleDebug => self.show_debug = !self.show_debug,
         }
     }
 
@@ -433,7 +436,7 @@ impl App {
         if self.cfg.touch {
             // Tiny diagnostics readout: frames advancing + taps arriving.
             let s = format!("f{} t{}", self.frames, self.taps);
-            g.text_plain(d, &s, w - g.width(&s) - 2.0, h - 9.0, 0x80FFFFFF);
+            g.text_plain(d, &s, ((w - g.width(&s)) / 2.0).floor(), h - 9.0, 0x80FFFFFF);
         }
         if let Screen::Chat { field } = &self.screen {
             g.fill(d, 2.0, h - 14.0, w - 4.0, 12.0, 0x80000000);
@@ -549,20 +552,67 @@ impl App {
         if let Some(c) = g.sprite("gui/sprites/hud/crosshair") {
             g.blit_sprite(d, c, ((w - c.w) / 2.0).floor(), ((h - c.h) / 2.0).floor(), c.w, c.h);
         }
-        // Debug overlay in F3 style (grey boxes, no shadow).
         if let Some(game) = &self.game {
+            if self.cfg.touch && matches!(self.screen, Screen::Game) {
+                self.draw_touch_controls(d);
+            }
+            if self.show_debug {
+                self.draw_debug(d, game);
+            }
+            self.draw_chat(d, game, matches!(self.screen, Screen::Chat { .. }));
+        }
+        if matches!(self.screen, Screen::Pause) {
+            g.gradient(d, 0.0, 0.0, w, h, 0xC0101010, 0xD0101010);
+            g.text_centered(d, &self.tr("menu.game"), (w / 2.0).floor(), 40.0, 0xFFFFFF);
+        }
+    }
+
+    /// Joystick bottom-left, jump and sneak bottom-right (see `mc_input::Layout`).
+    fn draw_touch_controls(&self, d: &mut DrawList) {
+        let g = &self.gfx;
+        let l = &self.touch.layout;
+        let (cx, cy) = l.stick_center;
+        let r = l.stick_radius;
+        g.fill(d, cx - r, cy - r, 2.0 * r, 2.0 * r, 0x40000000);
+        g.fill(d, cx - r, cy - r, 2.0 * r, 1.0, 0x60FFFFFF);
+        g.fill(d, cx - r, cy + r - 1.0, 2.0 * r, 1.0, 0x60FFFFFF);
+        g.fill(d, cx - r, cy - r, 1.0, 2.0 * r, 0x60FFFFFF);
+        g.fill(d, cx + r - 1.0, cy - r, 1.0, 2.0 * r, 0x60FFFFFF);
+        let (kx, ky) = self.touch.knob();
+        let k = 9.0;
+        let sprint = self.touch.movement().sprint;
+        g.fill(d, cx + kx - k, cy + ky - k, 2.0 * k, 2.0 * k, if sprint { 0xB0FFD040 } else { 0xA0FFFFFF });
+        let button = |rect: mc_input::Rect, label: &str, on: bool, d: &mut DrawList| {
+            g.fill(d, rect.x, rect.y, rect.w, rect.h, if on { 0x90FFFFFF } else { 0x50000000 });
+            g.fill(d, rect.x, rect.y, rect.w, 1.0, 0x60FFFFFF);
+            g.fill(d, rect.x, rect.y + rect.h - 1.0, rect.w, 1.0, 0x60FFFFFF);
+            g.text_centered(d, label, rect.x + rect.w / 2.0, rect.y + (rect.h - 8.0) / 2.0, if on { 0x202020 } else { 0xFFFFFF });
+        };
+        button(l.jump, "^", self.touch.jump_held(), d);
+        button(l.sneak, "v", self.touch.sneak_on, d);
+    }
+
+    fn draw_debug(&self, d: &mut DrawList, game: &crate::Game) {
+        let g = &self.gfx;
+        // F3 style: grey boxes, no shadow.
+        {
             let mut lines = vec![format!("Minecraft 1.20.4 (mc-rs) {:.0} fps — {}", self.fps, game.address)];
-            if let Some(p) = game.pos {
-                lines.push(format!("XYZ: {:.3} / {:.5} / {:.3}", p[0], p[1], p[2]));
-                let (bx, by, bz) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
+            if let Some(p) = &game.player {
+                let pos = p.pos;
+                lines.push(format!("XYZ: {:.3} / {:.5} / {:.3}", pos[0], pos[1], pos[2]));
+                let (bx, by, bz) = (pos[0].floor() as i32, pos[1].floor() as i32, pos[2].floor() as i32);
                 lines.push(format!("Block: {bx} {by} {bz}"));
                 lines.push(format!("Chunk: {} {} in {}", bx >> 4, bz >> 4, game.dimension));
                 let below = (by - 3..by).rev().map(|y| game.world.block(bx, y, bz)).find(|b| !b.is_air());
                 if let Some(b) = below {
                     lines.push(format!("Standing on: {b}"));
                 }
+                lines.push(format!("Facing: yaw {:.1} pitch {:.1}", p.yaw.rem_euclid(360.0), p.pitch));
+                let v = p.vel;
+                let state = [(p.on_ground, "on ground"), (p.sprinting, "sprinting"), (p.is_crouching(), "sneaking"), (p.abilities.flying, "flying"), (p.is_in_water(), "in water")];
+                let flags: Vec<&str> = state.iter().filter(|s| s.0).map(|s| s.1).collect();
+                lines.push(format!("Motion: {:.3} {:.3} {:.3} {}", v[0], v[1], v[2], flags.join(", ")));
             }
-            lines.push(format!("Facing: yaw {:.1} pitch {:.1}", game.yaw, game.pitch));
             lines.push(format!("Chunks loaded: {} ({:.1} MiB)", game.world.len(), game.world.heap_bytes() as f64 / 1048576.0));
             let ws = &self.world_stats;
             lines.push(format!(
@@ -581,11 +631,6 @@ impl App {
                 g.fill(d, 1.0, y - 1.0, g.width(l) + 1.0, 9.0, 0x90505050);
                 g.text_plain(d, l, 2.0, y, 0xE0E0E0);
             }
-            self.draw_chat(d, game, matches!(self.screen, Screen::Chat { .. }));
-        }
-        if matches!(self.screen, Screen::Pause) {
-            g.gradient(d, 0.0, 0.0, w, h, 0xC0101010, 0xD0101010);
-            g.text_centered(d, &self.tr("menu.game"), (w / 2.0).floor(), 40.0, 0xFFFFFF);
         }
     }
 

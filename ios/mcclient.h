@@ -20,11 +20,15 @@ McApp *mcc_app_create(void *metal_layer, uint32_t width, uint32_t height, const 
                       char *err, size_t err_cap);
 void mcc_app_resize(McApp *app, uint32_t width, uint32_t height);
 void mcc_app_frame(McApp *app);
-// phase: 0 began, 1 moved, 2 ended, 3 cancelled. Coordinates in drawable pixels.
-void mcc_app_touch(McApp *app, int32_t phase, float x, float y);
+// One finger: id stays the same from began to ended. phase: 0 began, 1 moved, 2 ended,
+// 3 cancelled. Coordinates in drawable pixels.
+void mcc_app_touch(McApp *app, uint64_t id, int32_t phase, float x, float y);
 void mcc_app_text(McApp *app, const char *utf8);
 // 0 backspace, 1 enter, 2 escape, 3 tab, 4 up, 5 down, 6 left, 7 right
 void mcc_app_key(McApp *app, int32_t key);
+// Movement key held (down = true) or released: 0 forward, 1 back, 2 left, 3 right, 4 jump,
+// 5 sneak, 6 sprint.
+void mcc_app_game_key(McApp *app, int32_t key, bool down);
 bool mcc_app_wants_keyboard(const McApp *app);
 void mcc_app_free(McApp *app);
 

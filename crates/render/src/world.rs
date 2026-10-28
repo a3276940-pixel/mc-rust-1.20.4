@@ -99,8 +99,8 @@ impl FreeList {
     }
 }
 
-/// One large GPU buffer shared by all sections, allocated in fixed-size units. Grows by
-/// doubling, copying the old contents on the GPU.
+/// One large GPU buffer shared by all sections, allocated in fixed-size units. Grows by half
+/// again when full, copying the old contents on the GPU.
 struct Arena {
     buf: wgpu::Buffer,
     label: &'static str,
@@ -124,7 +124,7 @@ impl Arena {
 
     fn grow(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, need: u32) {
         let old = self.list.cap;
-        let cap = (old * 2).max(old + need);
+        let cap = (old + old / 2).max(old + need);
         let buf = Self::buffer(device, self.label, cap as u64 * self.unit);
         // Pending queue writes to the old buffer land before this copy executes.
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(self.label) });
@@ -444,7 +444,7 @@ impl WorldRenderer {
             offset_stride,
             offset_slots,
             sections: HashMap::new(),
-            // 3 MiB and 4 MiB to start; they double as the world fills in.
+            // 3 MiB and 4 MiB to start; they grow by half again as the world fills in.
             face_arena: Arena::new(device, "section faces", FACE_BYTES, 1 << 18),
             quad_arena: Arena::new(device, "section quads", QUAD_BYTES, 1 << 16),
             index,
