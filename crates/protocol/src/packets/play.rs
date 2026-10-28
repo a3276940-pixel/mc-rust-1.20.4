@@ -347,6 +347,95 @@ impl Packet for UpdateTime {
     }
 }
 
+/// Player Chat Message (0x37). Signatures and history are skipped; we keep what is displayed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerChat {
+    pub sender: u128,
+    pub message: String,
+    pub unsigned_content: Option<Nbt>,
+    /// 0 pass-through, 1 fully filtered, 2 partially filtered.
+    pub filter: i32,
+    pub chat_type: i32,
+    pub sender_name: Option<Nbt>,
+    pub target_name: Option<Nbt>,
+}
+
+impl Packet for PlayerChat {
+    const ID: i32 = 0x37;
+    fn encode(&self, w: &mut Writer) {
+        w.uuid(self.sender).varint(0).bool(false);
+        w.string(&self.message).i64(0).i64(0).varint(0);
+        w.bool(self.unsigned_content.is_some());
+        if let Some(c) = &self.unsigned_content {
+            nbt::write_network(&mut w.buf, Some(c));
+        }
+        w.varint(self.filter);
+        if self.filter == 2 {
+            w.bitset(&[]);
+        }
+        w.varint(self.chat_type);
+        nbt::write_network(&mut w.buf, self.sender_name.as_ref());
+        w.bool(self.target_name.is_some());
+        if let Some(t) = &self.target_name {
+            nbt::write_network(&mut w.buf, Some(t));
+        }
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let sender = r.uuid()?;
+        let _index = r.varint()?;
+        if r.bool()? {
+            r.bytes(256)?;
+        }
+        let message = r.string(256)?;
+        let _timestamp = r.i64()?;
+        let _salt = r.i64()?;
+        let previous = r.len("previous messages", 20)?;
+        for _ in 0..previous {
+            if r.varint()? == 0 {
+                r.bytes(256)?;
+            }
+        }
+        let unsigned_content = if r.bool()? { nbt::read_network(r)? } else { None };
+        let filter = r.varint()?;
+        if filter == 2 {
+            r.bitset()?;
+        }
+        let chat_type = r.varint()?;
+        let sender_name = nbt::read_network(r)?;
+        let target_name = if r.bool()? { nbt::read_network(r)? } else { None };
+        Ok(PlayerChat { sender, message, unsigned_content, filter, chat_type, sender_name, target_name })
+    }
+}
+
+/// Disguised Chat Message (0x1C): chat from the console or `/say` without a player signature.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisguisedChat {
+    pub message: Option<Nbt>,
+    pub chat_type: i32,
+    pub sender_name: Option<Nbt>,
+    pub target_name: Option<Nbt>,
+}
+
+impl Packet for DisguisedChat {
+    const ID: i32 = 0x1C;
+    fn encode(&self, w: &mut Writer) {
+        nbt::write_network(&mut w.buf, self.message.as_ref());
+        w.varint(self.chat_type);
+        nbt::write_network(&mut w.buf, self.sender_name.as_ref());
+        w.bool(self.target_name.is_some());
+        if let Some(t) = &self.target_name {
+            nbt::write_network(&mut w.buf, Some(t));
+        }
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let message = nbt::read_network(r)?;
+        let chat_type = r.varint()?;
+        let sender_name = nbt::read_network(r)?;
+        let target_name = if r.bool()? { nbt::read_network(r)? } else { None };
+        Ok(DisguisedChat { message, chat_type, sender_name, target_name })
+    }
+}
+
 empty_packet!(StartConfiguration, 0x67);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -389,6 +478,8 @@ packet_enum!(Clientbound {
     UpdateTime(UpdateTime),
     StartConfiguration(StartConfiguration),
     SystemChat(SystemChat),
+    PlayerChat(PlayerChat),
+    DisguisedChat(DisguisedChat),
 });
 
 impl Clientbound {
@@ -427,6 +518,57 @@ pub const PLAY_CLIENTBOUND_NAMES: [&str; 0x75] = [
 // ---- Serverbound ----
 
 scalar_packet!(ConfirmTeleport(i32), 0x00, varint);
+/// Unsigned chat command (without the leading `/`). Offline-mode servers accept these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCommand {
+    pub command: String,
+    pub timestamp: i64,
+    pub salt: i64,
+}
+
+impl Packet for ChatCommand {
+    const ID: i32 = 0x04;
+    fn encode(&self, w: &mut Writer) {
+        // No argument signatures, no acknowledged messages (count 0, 20-bit fixed bitset).
+        w.string(&self.command).i64(self.timestamp).i64(self.salt).varint(0).varint(0).bytes(&[0, 0, 0]);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let p = ChatCommand { command: r.string(256)?, timestamp: r.i64()?, salt: r.i64()? };
+        let sigs = r.len("argument signatures", 8)?;
+        for _ in 0..sigs {
+            r.string(16)?;
+            r.bytes(256)?;
+        }
+        r.varint()?;
+        r.bytes(3)?;
+        Ok(p)
+    }
+}
+
+/// Unsigned chat message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub message: String,
+    pub timestamp: i64,
+    pub salt: i64,
+}
+
+impl Packet for ChatMessage {
+    const ID: i32 = 0x05;
+    fn encode(&self, w: &mut Writer) {
+        w.string(&self.message).i64(self.timestamp).i64(self.salt).bool(false).varint(0).bytes(&[0, 0, 0]);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let p = ChatMessage { message: r.string(256)?, timestamp: r.i64()?, salt: r.i64()? };
+        if r.bool()? {
+            r.bytes(256)?;
+        }
+        r.varint()?;
+        r.bytes(3)?;
+        Ok(p)
+    }
+}
+
 scalar_packet!(ChunkBatchReceived(f32), 0x07, f32);
 // Client Command action: 0 = perform respawn, 1 = request stats.
 scalar_packet!(ClientCommand(i32), 0x08, varint);
@@ -554,11 +696,28 @@ mod tests {
         round_trip(UpdateTime { world_age: 1, time_of_day: -6000 });
         round_trip(StartConfiguration);
         round_trip(SystemChat { content: Some(Nbt::String("hi".into())), overlay: false });
+        round_trip(PlayerChat {
+            sender: 7,
+            message: "hello".into(),
+            unsigned_content: None,
+            filter: 0,
+            chat_type: 0,
+            sender_name: Some(Nbt::String("Steve".into())),
+            target_name: None,
+        });
+        round_trip(DisguisedChat {
+            message: Some(Nbt::String("from console".into())),
+            chat_type: 1,
+            sender_name: Some(Nbt::String("Server".into())),
+            target_name: Some(Nbt::String("Alex".into())),
+        });
     }
 
     #[test]
     fn serverbound_round_trips() {
         round_trip(ConfirmTeleport(1));
+        round_trip(ChatCommand { command: "gamemode creative".into(), timestamp: 1, salt: 2 });
+        round_trip(ChatMessage { message: "привет".into(), timestamp: 3, salt: 4 });
         round_trip(ChunkBatchReceived(9.5));
         round_trip(ClientCommand(0));
         round_trip(SClientInformation(ClientInformation::default()));

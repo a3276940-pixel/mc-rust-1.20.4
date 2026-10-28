@@ -10,6 +10,8 @@ pub struct RegistryInfo {
     pub dimension_types: HashMap<String, (i32, i32)>,
     /// Biome names indexed by network id.
     pub biomes: Vec<String>,
+    /// Chat types by network id: (translation key, parameter names like "sender"/"content").
+    pub chat_types: Vec<(String, Vec<String>)>,
 }
 
 fn entries<'a>(codec: &'a Nbt, registry: &str) -> impl Iterator<Item = (&'a str, i64, Option<&'a Nbt>)> {
@@ -34,7 +36,42 @@ impl RegistryInfo {
         let mut biomes: Vec<(i64, &str)> = entries(codec, "minecraft:worldgen/biome").map(|(n, id, _)| (id, n)).collect();
         biomes.sort();
         info.biomes = biomes.into_iter().map(|(_, n)| n.to_owned()).collect();
+        let mut chat: Vec<(i64, (String, Vec<String>))> = entries(codec, "minecraft:chat_type")
+            .filter_map(|(_, id, el)| {
+                let decoration = el?.get("chat")?;
+                let key = decoration.get("translation_key")?.as_str()?.to_owned();
+                let params = decoration
+                    .get("parameters")
+                    .and_then(Nbt::as_list)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|p| p.as_str().map(str::to_owned))
+                    .collect();
+                Some((id, (key, params)))
+            })
+            .collect();
+        chat.sort_by_key(|(id, _)| *id);
+        info.chat_types = chat.into_iter().map(|(_, c)| c).collect();
         info
+    }
+
+    /// Lay out a player chat message using its chat type, e.g. `chat.type.text` with
+    /// [sender, content]. Returns (translation key, ordered arguments).
+    pub fn chat_args(&self, chat_type: i32, sender: &str, content: &str, target: Option<&str>) -> (String, Vec<String>) {
+        let (key, params) = self
+            .chat_types
+            .get(chat_type.max(0) as usize)
+            .cloned()
+            .unwrap_or_else(|| ("chat.type.text".into(), vec!["sender".into(), "content".into()]));
+        let args = params
+            .iter()
+            .map(|p| match p.as_str() {
+                "sender" => sender.to_owned(),
+                "target" => target.unwrap_or("").to_owned(),
+                _ => content.to_owned(),
+            })
+            .collect();
+        (key, args)
     }
 
     pub fn shape(&self, dimension_type: &str) -> Option<WorldShape> {

@@ -1,6 +1,6 @@
 [package]
 name = "mc-desktop"
-description = "Windows/Linux debug front-end (headless for step 1)"
+description = "Windows/Linux debug front-ends: `mc-rs` window and `mcc` headless CLI"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -10,8 +10,18 @@ rust-version.workspace = true
 name = "mcc"
 path = "src/main.rs"
 
+[[bin]]
+name = "mc-rs"
+path = "src/gui.rs"
+
 [dependencies]
 mc-protocol.workspace = true
 mc-platform.workspace = true
 mc-client.workspace = true
 mc-world.workspace = true
+mc-assets.workspace = true
+mc-render.workspace = true
+mc-app.workspace = true
+wgpu = "23.0.1"
+# Window and input for the desktop debug build only; iOS uses its own UIKit shell.
+winit = { version = "0.30.5", default-features = false, features = ["rwh_06", "x11"] }

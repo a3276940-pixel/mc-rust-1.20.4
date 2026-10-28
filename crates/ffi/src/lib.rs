@@ -1,8 +1,11 @@
-//! C ABI for the iOS shell (`ios/main.m`). Step 1 exposes a status ping and a session whose
-//! log lines the shell polls and displays. Header: `ios/mcclient.h`.
+//! C ABI for the iOS shell (`ios/main.m`). `app` runs the full client on a Metal layer; the
+//! functions below are the step-1 console API (status ping, and a session whose log lines can
+//! be polled), kept for debugging. Header: `ios/mcclient.h`.
 //!
 //! All strings crossing the boundary are NUL-terminated UTF-8. Every function is safe to call
 //! from any thread; a session handle must be freed exactly once with `mcc_session_free`.
+
+pub mod app;
 
 use mc_client::{query_status, Account, Event, Session, SessionConfig};
 use mc_platform::{Level, Platform};

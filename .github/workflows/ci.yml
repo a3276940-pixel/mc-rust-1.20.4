@@ -36,6 +36,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build .ipa
         run: bash ios/build-ipa.sh
+      - name: Native libraries the static lib needs (diagnostic)
+        if: always()
+        continue-on-error: true
+        run: cargo rustc --release -p mc-ffi --target aarch64-apple-ios --crate-type staticlib -- --print native-static-libs 2>&1 | grep -i "native-static-libs" || true
       - name: Check binary
         run: |
           file build/ios/Payload/mcrs.app/mcrs

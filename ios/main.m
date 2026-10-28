@@ -1,190 +1,215 @@
-// Thin iOS shell for step 1: server address + name fields, Ping / Join buttons, and a log view
-// fed by the Rust session. Rendering (step 3) will replace this view with a Metal surface.
+// Thin iOS shell: a full-screen CAMetalLayer view driven by a display link. Touches and the
+// keyboard are forwarded to the Rust app (crates/ffi/src/app.rs), which draws every screen.
+// If no client jar is in Documents yet, a native screen offers to import one via Files.
 // Built with plain clang in CI (no Xcode project); see ios/build-ipa.sh.
 
+#import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "mcclient.h"
 
-@interface RootViewController : UIViewController <UITextFieldDelegate>
-@property(nonatomic, strong) UITextField *hostField;
-@property(nonatomic, strong) UITextField *nameField;
-@property(nonatomic, strong) UIButton *pingButton;
-@property(nonatomic, strong) UIButton *joinButton;
-@property(nonatomic, strong) UITextView *logView;
-@property(nonatomic, strong) NSTimer *pollTimer;
-@property(nonatomic, assign) McSession *session;
+static NSString *DocumentsDir(void) {
+    return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+
+// ---- Metal view: hosts the Rust app, forwards input, acts as a text input client ----
+
+@interface GameView : UIView <UIKeyInput>
+@property(nonatomic, assign) McApp *app;
+@end
+
+@implementation GameView
+
++ (Class)layerClass {
+    return [CAMetalLayer class];
+}
+
+- (CAMetalLayer *)metalLayer {
+    return (CAMetalLayer *)self.layer;
+}
+
+- (CGSize)drawableSize {
+    CGFloat s = self.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+    return CGSizeMake(self.bounds.size.width * s, self.bounds.size.height * s);
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat s = self.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+    self.contentScaleFactor = s;
+    CGSize d = [self drawableSize];
+    self.metalLayer.drawableSize = d;
+    if (self.app) mcc_app_resize(self.app, (uint32_t)d.width, (uint32_t)d.height);
+}
+
+- (void)sendTouches:(NSSet<UITouch *> *)touches phase:(int32_t)phase {
+    if (!self.app) return;
+    CGFloat s = self.contentScaleFactor;
+    for (UITouch *t in touches) {
+        CGPoint p = [t locationInView:self];
+        mcc_app_touch(self.app, phase, (float)(p.x * s), (float)(p.y * s));
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self sendTouches:t phase:0]; }
+- (void)touchesMoved:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self sendTouches:t phase:1]; }
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self sendTouches:t phase:2]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self sendTouches:t phase:3]; }
+
+// UIKeyInput: the on-screen (or hardware) keyboard types into the focused Rust text field.
+- (BOOL)canBecomeFirstResponder { return YES; }
+- (BOOL)hasText { return YES; }
+- (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
+- (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
+- (UITextSpellCheckingType)spellCheckingType { return UITextSpellCheckingTypeNo; }
+
+- (void)insertText:(NSString *)text {
+    if (!self.app) return;
+    if ([text isEqualToString:@"\n"]) {
+        mcc_app_key(self.app, 1);
+    } else if ([text isEqualToString:@"\t"]) {
+        mcc_app_key(self.app, 3);
+    } else {
+        mcc_app_text(self.app, text.UTF8String);
+    }
+}
+
+- (void)deleteBackward {
+    if (self.app) mcc_app_key(self.app, 0);
+}
+
+// Hardware keyboard extras (Magic Keyboard etc.).
+- (NSArray<UIKeyCommand *> *)keyCommands {
+    UIKeyCommand *esc = [UIKeyCommand keyCommandWithInput:UIKeyInputEscape modifierFlags:0 action:@selector(onKey:)];
+    UIKeyCommand *up = [UIKeyCommand keyCommandWithInput:UIKeyInputUpArrow modifierFlags:0 action:@selector(onKey:)];
+    UIKeyCommand *down = [UIKeyCommand keyCommandWithInput:UIKeyInputDownArrow modifierFlags:0 action:@selector(onKey:)];
+    UIKeyCommand *left = [UIKeyCommand keyCommandWithInput:UIKeyInputLeftArrow modifierFlags:0 action:@selector(onKey:)];
+    UIKeyCommand *right = [UIKeyCommand keyCommandWithInput:UIKeyInputRightArrow modifierFlags:0 action:@selector(onKey:)];
+    for (UIKeyCommand *c in @[ esc, up, down, left, right ]) c.wantsPriorityOverSystemBehavior = YES;
+    return @[ esc, up, down, left, right ];
+}
+
+- (void)onKey:(UIKeyCommand *)cmd {
+    if (!self.app) return;
+    NSString *k = cmd.input;
+    if ([k isEqualToString:UIKeyInputEscape]) mcc_app_key(self.app, 2);
+    else if ([k isEqualToString:UIKeyInputUpArrow]) mcc_app_key(self.app, 4);
+    else if ([k isEqualToString:UIKeyInputDownArrow]) mcc_app_key(self.app, 5);
+    else if ([k isEqualToString:UIKeyInputLeftArrow]) mcc_app_key(self.app, 6);
+    else if ([k isEqualToString:UIKeyInputRightArrow]) mcc_app_key(self.app, 7);
+}
+
+@end
+
+// ---- Root controller: starts the app, or asks for the jar ----
+
+@interface RootViewController : UIViewController <UIDocumentPickerDelegate>
+@property(nonatomic, strong) GameView *gameView;
+@property(nonatomic, strong) CADisplayLink *displayLink;
+@property(nonatomic, strong) UIView *setupView;
+@property(nonatomic, strong) UILabel *setupLabel;
 @end
 
 @implementation RootViewController
 
-- (UITextField *)fieldWithPlaceholder:(NSString *)placeholder key:(NSString *)key fallback:(NSString *)fallback {
-    UITextField *f = [[UITextField alloc] init];
-    f.placeholder = placeholder;
-    f.borderStyle = UITextBorderStyleRoundedRect;
-    f.autocorrectionType = UITextAutocorrectionTypeNo;
-    f.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    f.text = [[NSUserDefaults standardUserDefaults] stringForKey:key] ?: fallback;
-    f.delegate = self;
-    f.translatesAutoresizingMaskIntoConstraints = NO;
-    return f;
+- (void)loadView {
+    self.gameView = [[GameView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.gameView.backgroundColor = UIColor.blackColor;
+    self.gameView.multipleTouchEnabled = NO;
+    self.view = self.gameView;
 }
 
-- (UIButton *)buttonWithTitle:(NSString *)title action:(SEL)action {
-    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-    [b setTitle:title forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:18];
-    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    b.translatesAutoresizingMaskIntoConstraints = NO;
-    return b;
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (!self.gameView.app && !self.setupView) [self startApp];
 }
 
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.view.backgroundColor = [UIColor systemBackgroundColor];
+- (void)startApp {
+    [self.gameView layoutIfNeeded];
+    CGSize d = [self.gameView drawableSize];
+    char err[1024] = {0};
+    McApp *app = mcc_app_create((__bridge void *)self.gameView.layer, (uint32_t)d.width, (uint32_t)d.height,
+                                DocumentsDir().UTF8String, err, sizeof err);
+    if (!app) {
+        [self showSetup:[NSString stringWithUTF8String:err] ?: @"Could not start."];
+        return;
+    }
+    [self.setupView removeFromSuperview];
+    self.setupView = nil;
+    self.gameView.app = app;
+    self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+    [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
 
-    self.hostField = [self fieldWithPlaceholder:@"host[:port]" key:@"host" fallback:@"192.168.1.10:25565"];
-    self.hostField.keyboardType = UIKeyboardTypeURL;
-    self.nameField = [self fieldWithPlaceholder:@"username" key:@"name" fallback:@"iPadPlayer"];
-    self.pingButton = [self buttonWithTitle:@"Ping" action:@selector(ping)];
-    self.joinButton = [self buttonWithTitle:@"Join" action:@selector(toggleJoin)];
+- (void)tick {
+    McApp *app = self.gameView.app;
+    if (!app) return;
+    mcc_app_frame(app);
+    // Show or hide the keyboard to follow text-field focus in the Rust UI.
+    BOOL wants = mcc_app_wants_keyboard(app);
+    if (wants && !self.gameView.isFirstResponder) [self.gameView becomeFirstResponder];
+    if (!wants && self.gameView.isFirstResponder) [self.gameView resignFirstResponder];
+}
 
-    self.logView = [[UITextView alloc] init];
-    self.logView.editable = NO;
-    self.logView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
-    self.logView.backgroundColor = [UIColor secondarySystemBackgroundColor];
-    self.logView.translatesAutoresizingMaskIntoConstraints = NO;
-
-    for (UIView *v in @[ self.hostField, self.nameField, self.pingButton, self.joinButton, self.logView ]) {
+- (void)showSetup:(NSString *)reason {
+    if (!self.setupView) {
+        UIView *v = [[UIView alloc] initWithFrame:self.view.bounds];
+        v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        v.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1];
+        UILabel *l = [[UILabel alloc] init];
+        l.numberOfLines = 0;
+        l.textColor = UIColor.whiteColor;
+        l.textAlignment = NSTextAlignmentCenter;
+        l.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setTitle:@"Import Minecraft 1.20.4 jar…" forState:UIControlStateNormal];
+        b.titleLabel.font = [UIFont boldSystemFontOfSize:20];
+        [b addTarget:self action:@selector(pickJar) forControlEvents:UIControlEventTouchUpInside];
+        b.translatesAutoresizingMaskIntoConstraints = NO;
+        [v addSubview:l];
+        [v addSubview:b];
+        [NSLayoutConstraint activateConstraints:@[
+            [l.centerXAnchor constraintEqualToAnchor:v.centerXAnchor],
+            [l.centerYAnchor constraintEqualToAnchor:v.centerYAnchor constant:-40],
+            [l.widthAnchor constraintLessThanOrEqualToAnchor:v.widthAnchor multiplier:0.8],
+            [b.centerXAnchor constraintEqualToAnchor:v.centerXAnchor],
+            [b.topAnchor constraintEqualToAnchor:l.bottomAnchor constant:24],
+        ]];
         [self.view addSubview:v];
+        self.setupView = v;
+        self.setupLabel = l;
     }
-    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
-    [NSLayoutConstraint activateConstraints:@[
-        [self.hostField.topAnchor constraintEqualToAnchor:g.topAnchor constant:16],
-        [self.hostField.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
-        [self.hostField.widthAnchor constraintEqualToAnchor:g.widthAnchor multiplier:0.45],
-        [self.nameField.topAnchor constraintEqualToAnchor:self.hostField.topAnchor],
-        [self.nameField.leadingAnchor constraintEqualToAnchor:self.hostField.trailingAnchor constant:8],
-        [self.nameField.trailingAnchor constraintEqualToAnchor:self.pingButton.leadingAnchor constant:-12],
-        [self.pingButton.centerYAnchor constraintEqualToAnchor:self.hostField.centerYAnchor],
-        [self.pingButton.trailingAnchor constraintEqualToAnchor:self.joinButton.leadingAnchor constant:-12],
-        [self.joinButton.centerYAnchor constraintEqualToAnchor:self.hostField.centerYAnchor],
-        [self.joinButton.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],
-        [self.logView.topAnchor constraintEqualToAnchor:self.hostField.bottomAnchor constant:12],
-        [self.logView.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:16],
-        [self.logView.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-16],
-        [self.logView.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-16],
-    ]];
-    [self appendLine:@"mc-rs step 1: protocol test client (offline mode, protocol 765 / 1.20.4)"];
+    self.setupLabel.text = [NSString stringWithFormat:
+        @"mc-rs needs your own Minecraft 1.20.4 client jar (versions/1.20.4/1.20.4.jar from a PC "
+        @"install). Nothing from Mojang ships with this app.\n\nYou can also copy it into Files › "
+        @"On My iPad › mc-rs.\n\n%@", reason];
 }
 
-- (BOOL)textFieldShouldReturn:(UITextField *)textField {
-    [textField resignFirstResponder];
-    return YES;
+- (void)pickJar {
+    UTType *jar = [UTType typeWithFilenameExtension:@"jar"] ?: UTTypeData;
+    UIDocumentPickerViewController *p =
+        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ jar, UTTypeZIP, UTTypeData ] asCopy:YES];
+    p.delegate = self;
+    [self presentViewController:p animated:YES completion:nil];
 }
 
-- (void)appendLine:(NSString *)line {
-    NSString *text = [self.logView.text stringByAppendingFormat:@"%@\n", line];
-    // Keep the view bounded.
-    if (text.length > 200000) {
-        text = [text substringFromIndex:text.length - 150000];
-    }
-    self.logView.text = text;
-    [self.logView scrollRangeToVisible:NSMakeRange(text.length, 0)];
-}
-
-// Splits "host[:port]"; IPv6 literals as "[::1]:25565".
-- (BOOL)parseHost:(NSString **)host port:(uint16_t *)port {
-    NSString *s = [self.hostField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    [[NSUserDefaults standardUserDefaults] setObject:s forKey:@"host"];
-    [[NSUserDefaults standardUserDefaults] setObject:self.nameField.text forKey:@"name"];
-    *port = 25565;
-    if ([s hasPrefix:@"["]) {
-        NSRange close = [s rangeOfString:@"]"];
-        if (close.location == NSNotFound) return NO;
-        *host = [s substringWithRange:NSMakeRange(1, close.location - 1)];
-        NSString *rest = [s substringFromIndex:close.location + 1];
-        if ([rest hasPrefix:@":"]) *port = (uint16_t)[[rest substringFromIndex:1] intValue];
-        return YES;
-    }
-    NSArray<NSString *> *parts = [s componentsSeparatedByString:@":"];
-    if (parts.count == 2) {
-        *host = parts[0];
-        *port = (uint16_t)[parts[1] intValue];
-    } else {
-        *host = s;
-    }
-    return (*host).length > 0 && *port != 0;
-}
-
-- (void)ping {
-    NSString *host;
-    uint16_t port;
-    if (![self parseHost:&host port:&port]) {
-        [self appendLine:@"invalid address"];
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *src = urls.firstObject;
+    if (!src) return;
+    NSString *name = src.lastPathComponent;
+    if (![name.pathExtension.lowercaseString isEqualToString:@"jar"]) name = [name stringByAppendingPathExtension:@"jar"];
+    NSURL *dst = [NSURL fileURLWithPath:[DocumentsDir() stringByAppendingPathComponent:name]];
+    [NSFileManager.defaultManager removeItemAtURL:dst error:nil];
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager copyItemAtURL:src toURL:dst error:&error]) {
+        [self showSetup:[NSString stringWithFormat:@"Import failed: %@", error.localizedDescription]];
         return;
     }
-    [self appendLine:[NSString stringWithFormat:@"pinging %@:%u ...", host, port]];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        char buf[1024];
-        int32_t rc = mcc_status(host.UTF8String, port, buf, sizeof buf);
-        NSString *msg = [NSString stringWithUTF8String:buf] ?: @"(invalid UTF-8)";
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self appendLine:[NSString stringWithFormat:@"%@ %@", rc == 0 ? @"status:" : @"ping failed:", msg]];
-        });
-    });
-}
-
-- (void)toggleJoin {
-    if (self.session) {
-        [self stopSession];
-        return;
-    }
-    NSString *host;
-    uint16_t port;
-    if (![self parseHost:&host port:&port]) {
-        [self appendLine:@"invalid address"];
-        return;
-    }
-    self.session = mcc_session_start(host.UTF8String, port, self.nameField.text.UTF8String);
-    if (!self.session) {
-        [self appendLine:@"could not start session"];
-        return;
-    }
-    [self.joinButton setTitle:@"Leave" forState:UIControlStateNormal];
-    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.1
-                                                      target:self
-                                                    selector:@selector(poll)
-                                                    userInfo:nil
-                                                     repeats:YES];
-}
-
-- (void)poll {
-    if (!self.session) return;
-    char buf[2048];
-    for (int i = 0; i < 200; i++) {
-        int32_t n = mcc_session_poll(self.session, buf, sizeof buf);
-        if (n == 0) return;
-        if (n < 0) {
-            [self stopSession];
-            return;
-        }
-        [self appendLine:[NSString stringWithUTF8String:buf] ?: @"(invalid UTF-8)"];
-    }
-}
-
-- (void)stopSession {
-    [self.pollTimer invalidate];
-    self.pollTimer = nil;
-    if (self.session) {
-        McSession *s = self.session;
-        self.session = NULL;
-        // Freeing joins the network thread; keep it off the main thread.
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            mcc_session_free(s);
-        });
-    }
-    [self.joinButton setTitle:@"Join" forState:UIControlStateNormal];
-    [self appendLine:@"session closed"];
+    [self startApp];
 }
 
 @end
@@ -195,7 +220,7 @@
 
 @implementation AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [[RootViewController alloc] init];
     [self.window makeKeyAndVisible];
     return YES;

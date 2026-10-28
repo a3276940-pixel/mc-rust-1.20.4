@@ -99,6 +99,13 @@ pub fn read_named(r: &mut Reader) -> Result<(String, Nbt)> {
     Ok((name, read_payload(r, ty, 0)?))
 }
 
+/// Write a disk-style NBT value with a named root (e.g. `servers.dat`).
+pub fn write_named(out: &mut Vec<u8>, name: &str, v: &Nbt) {
+    out.push(v.type_id());
+    write_string(out, name);
+    write_payload(out, v);
+}
+
 pub fn write_network(out: &mut Vec<u8>, v: Option<&Nbt>) {
     match v {
         None => out.push(0),

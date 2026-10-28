@@ -5,8 +5,9 @@ A Minecraft: Java Edition **1.20.4 (protocol 765)** client in Rust, targeting iP
 No Mojang assets or code are bundled: textures, models and sounds will be read at runtime from
 the user's own 1.20.4 client jar (step 3).
 
-**Status: steps 1 (protocol) and 2 (world) done.** See [docs/STEP1.md](docs/STEP1.md) and
-[docs/STEP2.md](docs/STEP2.md) for what works, what is stubbed, and measurements.
+**Status: steps 1 (protocol) and 2 (world) done, plus vanilla-style menus.** See
+[docs/STEP1.md](docs/STEP1.md), [docs/STEP2.md](docs/STEP2.md) and [docs/FRONTEND.md](docs/FRONTEND.md) for what
+works, what is stubbed, and measurements.
 
 ## Layout
 
@@ -16,12 +17,15 @@ the user's own 1.20.4 client jar (step 3).
 | `crates/world` (`mc-world`) | block-state registry (generated from the data generator report), paletted containers, chunk parsing, chunk store | no |
 | `crates/platform` (`mc-platform`) | traits for logging and HTTPS (`Platform`, `HttpClient`) | traits only |
 | `crates/client` (`mc-client`) | connection state machine, login/configuration/play handling, session thread, accounts | no |
-| `crates/desktop` (`mcc`) | headless debug CLI for Windows/Linux | desktop impl |
+| `crates/assets` (`mc-assets`) | reads the user's jar at runtime: zip, PNG, bitmap font, language, splashes | no |
+| `crates/render` (`mc-render`) | wgpu renderer: GUI quads, title panorama, offscreen screenshots | no |
+| `crates/app` (`mc-app`) | vanilla-style screens, server list, connection flow; shared by desktop and iOS | no |
+| `crates/desktop` (`mc-rs`, `mcc`) | winit window and headless debug CLI for Windows/Linux | desktop impl |
 | `crates/ffi` (`libmcclient.a`) | C ABI over `mc-client` for the iOS shell | — |
-| `ios/` | Objective-C UIKit shell, Info.plist, `build-ipa.sh` | iOS impl |
+| `ios/` | Objective-C shell: CAMetalLayer view, touch, keyboard, jar import; `build-ipa.sh` | iOS impl |
 | `testdata/` | captured chunk packets (vanilla 1.20.4 and MCHPRS) | — |
 
-Planned for later steps: `crates/render` (wgpu), `crates/input`.
+Planned for later steps: world rendering in `crates/render`, `crates/input`.
 
 ## Dependencies (and why)
 
@@ -30,6 +34,8 @@ Planned for later steps: `crates/render` (wgpu), `crates/input`.
 | `aes` 0.8 | protocol | constant-time AES with hardware instructions (AES-NI, ARMv8); CFB8 itself is ours |
 | `miniz_oxide` 0.8 | protocol | zlib in pure Rust, so no C toolchain for iOS |
 | `getrandom` 0.2 | protocol | OS randomness for the shared secret and RSA padding (`SecRandomCopyBytes` on iOS) |
+| `wgpu` 23 | render, desktop, ffi | GPU abstraction: Metal on iOS, DX12/Vulkan on desktop (required by the brief) |
+| `winit` 0.30 | desktop only | window and input for the debug build; iOS uses its own UIKit shell |
 
 Written in-house: NBT (incl. modified UTF-8), JSON, SHA-1, MD5, RSA public-key encryption with
 PKCS#1 v1.5 padding, DER/SPKI parsing, framing, packets. The threading model is plain `std` threads
@@ -42,11 +48,21 @@ cargo test --workspace
 ```
 
 ```bash
+cargo run --release -p mc-desktop --bin mc-rs
+```
+
+The window finds `%APPDATA%.minecraftversions```bash
+cargo run --release -p mc-desktop --bin mcc -- status 127.0.0.1:25565
+```.20.4```bash
+cargo run --release -p mc-desktop -- status 127.0.0.1:25565
+```.20.4.jar` automatically (or pass `--jar PATH`).
+
+```bash
 cargo run --release -p mc-desktop -- status 127.0.0.1:25565
 ```
 
 ```bash
-cargo run --release -p mc-desktop -- join 127.0.0.1:25565 --name Steve --seconds 60 -v
+cargo run --release -p mc-desktop --bin mcc -- join 127.0.0.1:25565 --name Steve --seconds 60 -v
 ```
 
 `--dump-chunks DIR` writes raw Chunk Data packets (used to make `testdata/`).
@@ -60,6 +76,5 @@ Push to GitHub. The `ios` job in `.github/workflows/ci.yml` runs `ios/build-ipa.
 `macos-14` runner and uploads **`mcrs-ipa`** (an unsigned `mcrs.ipa`) as a workflow artifact.
 Download it on the iPad and install it with SideStore, which re-signs it.
 
-The step-1 app is a log console. Enter `host:port` and a name, tap **Ping** or **Join**, and the
-protocol log streams into the view. iOS asks for local-network permission on first connect to a
-LAN server.
+On first launch the app asks for your 1.20.4 client jar (Files picker), then shows the vanilla-style
+menus. iOS asks for local-network permission on first connect to a LAN server.

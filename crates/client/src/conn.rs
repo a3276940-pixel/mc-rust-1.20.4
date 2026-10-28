@@ -143,14 +143,21 @@ pub struct LoginResult {
 
 /// Handshake + login state. On success the server has sent Login Success and we have
 /// replied with Login Acknowledged, so the connection is in the configuration state.
-pub fn login(c: &mut Conn, host: &str, port: u16, account: &Account, platform: &dyn Platform) -> Result<LoginResult> {
+pub fn login(
+    c: &mut Conn,
+    host: &str,
+    port: u16,
+    account: &Account,
+    platform: &dyn Platform,
+    translator: Option<&crate::session::Translator>,
+) -> Result<LoginResult> {
     c.handshake(host, port, handshake::NEXT_LOGIN)?;
     c.send(&login::LoginStart { name: account.name().to_owned(), uuid: account.uuid() })?;
     let mut result = LoginResult { uuid: 0, username: String::new(), compression: None, encrypted: false };
     loop {
         let p = c.recv()?;
         match login::Clientbound::decode(p.id, &p.body)? {
-            login::Clientbound::Disconnect(d) => return Err(ClientError::Kicked(text::json_str_to_plain(&d.reason))),
+            login::Clientbound::Disconnect(d) => return Err(ClientError::Kicked(text::json_str_to_plain_with(&d.reason, translator.map(|t| t.as_fn())))),
             login::Clientbound::SetCompression(login::SetCompression(t)) => {
                 platform.log(Level::Debug, &format!("compression threshold {t}"));
                 c.reader.set_compression(t);

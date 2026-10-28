@@ -29,6 +29,26 @@ pub struct SessionConfig {
     pub connect_timeout: Duration,
     /// Disconnect if the server sends nothing for this long (vanilla client: 30 s).
     pub read_timeout: Duration,
+    /// Resolves translation keys in chat and kick messages (the client's language file).
+    pub translator: Option<Translator>,
+}
+
+/// Translation callback: key + flattened arguments -> text.
+#[derive(Clone)]
+pub struct Translator(pub Arc<TranslateFn>);
+
+pub type TranslateFn = dyn Fn(&str, &[String]) -> String + Send + Sync;
+
+impl std::fmt::Debug for Translator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Translator")
+    }
+}
+
+impl Translator {
+    pub fn as_fn(&self) -> &dyn Fn(&str, &[String]) -> String {
+        &*self.0
+    }
 }
 
 impl SessionConfig {
@@ -42,6 +62,7 @@ impl SessionConfig {
             chunks_per_tick: 32.0,
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(30),
+            translator: None,
         }
     }
 }
@@ -64,6 +85,9 @@ pub enum Event {
     LightUpdate { body: Vec<u8> },
     CenterChunk { x: i32, z: i32 },
     Chat { text: String, overlay: bool },
+    /// Player or disguised chat; format with the chat type's translation key (see mc-world
+    /// `RegistryInfo::chat_types`), e.g. `chat.type.text` = "<%s> %s".
+    PlayerChat { chat_type: i32, sender: String, content: String, target: Option<String> },
     Health { health: f32, food: i32 },
     Disconnected { reason: String },
 }
@@ -220,7 +244,7 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
     platform.log(Level::Info, &format!("connecting to {}:{} as {:?}", cfg.host, cfg.port, cfg.account));
     let mut c = Conn::connect(&cfg.host, cfg.port, cfg.connect_timeout)?;
     c.stream.set_read_timeout(Some(cfg.read_timeout))?;
-    let lr = conn::login(&mut c, &cfg.host, cfg.port, &cfg.account, platform)?;
+    let lr = conn::login(&mut c, &cfg.host, cfg.port, &cfg.account, platform, cfg.translator.as_ref())?;
     platform.log(
         Level::Info,
         &format!(
@@ -341,8 +365,9 @@ fn note_unknown(ctx: &Ctx, id: i32, len: usize) {
     }
 }
 
-fn reason_text(r: &Option<Nbt>) -> String {
-    r.as_ref().map(text::nbt_to_plain).unwrap_or_default()
+fn reason_text(ctx: &Ctx, r: &Option<Nbt>) -> String {
+    let tr = ctx.cfg.translator.as_ref().map(Translator::as_fn);
+    r.as_ref().map(|n| text::nbt_to_plain_with(n, tr)).unwrap_or_default()
 }
 
 /// Returns Some(reason) when the session should end.
@@ -368,7 +393,7 @@ fn handle_config(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientEr
     use config::Clientbound as C;
     let Some(pkt) = decode_or_log(ctx, p.id, C::decode(p.id, &p.body)) else { return Ok(None) };
     match pkt {
-        C::Disconnect(d) => return Ok(Some(reason_text(&d.reason))),
+        C::Disconnect(d) => return Ok(Some(reason_text(ctx, &d.reason))),
         C::KeepAlive(config::CKeepAlive(id)) => {
             ctx.shared.stats.lock().unwrap().keep_alives += 1;
             ctx.send(&config::SKeepAlive(id))?;
@@ -442,7 +467,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
     }
     let Some(pkt) = decode_or_log(ctx, p.id, C::decode(p.id, &p.body)) else { return Ok(None) };
     match pkt {
-        C::Disconnect(d) => return Ok(Some(reason_text(&d.reason))),
+        C::Disconnect(d) => return Ok(Some(reason_text(ctx, &d.reason))),
         C::KeepAlive(play::CKeepAlive(id)) => {
             ctx.shared.stats.lock().unwrap().keep_alives += 1;
             ctx.send(&play::SKeepAlive(id))?;
@@ -490,13 +515,33 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         }
         C::UnloadChunk(u) => ctx.emit(Event::ChunkUnloaded { x: u.x, z: u.z }),
         C::SystemChat(m) => {
-            let text = reason_text(&m.content);
+            let text = reason_text(ctx, &m.content);
             if !m.overlay {
                 ctx.log(Level::Info, &format!("[chat] {text}"));
             }
             ctx.emit(Event::Chat { text, overlay: m.overlay });
         }
         C::SetHealth(h) => ctx.emit(Event::Health { health: h.health, food: h.food }),
+        C::PlayerChat(m) => {
+            // Filtered messages are hidden entirely (filter 1), as vanilla does by default.
+            if m.filter != 1 {
+                let content = match &m.unsigned_content {
+                    Some(c) => reason_text(ctx, &Some(c.clone())),
+                    None => m.message.clone(),
+                };
+                let sender = reason_text(ctx, &m.sender_name);
+                let target = m.target_name.as_ref().map(|t| reason_text(ctx, &Some(t.clone())));
+                ctx.log(Level::Info, &format!("[chat] <{sender}> {content}"));
+                ctx.emit(Event::PlayerChat { chat_type: m.chat_type, sender, content, target });
+            }
+        }
+        C::DisguisedChat(m) => {
+            let content = reason_text(ctx, &m.message);
+            let sender = reason_text(ctx, &m.sender_name);
+            let target = m.target_name.as_ref().map(|t| reason_text(ctx, &Some(t.clone())));
+            ctx.log(Level::Info, &format!("[chat] [{sender}] {content}"));
+            ctx.emit(Event::PlayerChat { chat_type: m.chat_type, sender, content, target });
+        }
         C::Respawn(r) => {
             ctx.log(Level::Info, &format!("respawned in {}", r.spawn.dimension_name));
             ctx.emit(Event::Respawned { dimension: r.spawn.dimension_name, dimension_type: r.spawn.dimension_type });

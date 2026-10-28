@@ -1,0 +1,237 @@
+//! C ABI for the full app on iOS: the shell owns a `CAMetalLayer`, a display link, touches and
+//! the keyboard; everything else runs here. Header: `ios/mcclient.h`.
+
+use mc_app::{App, AppConfig, Input, Key};
+use mc_assets::Assets;
+use mc_platform::{Level, Platform};
+use mc_render::{Gpu, Renderer};
+use std::ffi::{c_char, c_void, CStr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+struct NsLog;
+
+impl Platform for NsLog {
+    fn log(&self, level: Level, msg: &str) {
+        // stderr goes to the device console (visible in Console.app / idevicesyslog).
+        if level <= Level::Info {
+            eprintln!("mc-rs {level}: {msg}");
+        }
+    }
+}
+
+pub struct McApp {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    app: App,
+}
+
+/// Find the user's client jar in `dir`: prefer names containing "1.20.4", accept any valid jar.
+fn find_jar(dir: &Path) -> Result<(PathBuf, Assets), String> {
+    let mut jars: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")))
+        .collect();
+    jars.sort_by_key(|p| !p.to_string_lossy().contains("1.20.4"));
+    let assets_dir = dir.join("assets");
+    let mut last_err = "No .jar file found. Copy your Minecraft 1.20.4 client jar (versions/1.20.4/1.20.4.jar) here.".to_owned();
+    for j in jars {
+        match Assets::open(&j, assets_dir.exists().then_some(assets_dir.as_path())) {
+            Ok(a) => return Ok((j, a)),
+            Err(e) => last_err = format!("{}: {e}", j.display()),
+        }
+    }
+    Err(last_err)
+}
+
+unsafe fn write_err(msg: &str, buf: *mut c_char, cap: usize) {
+    if buf.is_null() || cap == 0 {
+        return;
+    }
+    let n = msg.len().min(cap - 1);
+    std::ptr::copy_nonoverlapping(msg.as_ptr(), buf as *mut u8, n);
+    *buf.add(n) = 0;
+}
+
+/// Create the app on a `CAMetalLayer`. On failure returns NULL and writes a message to `err`.
+///
+/// # Safety
+/// `metal_layer` must be a valid `CAMetalLayer*` that outlives the app; `documents_dir` a C
+/// string; `err` writable for `err_cap` bytes. Call from the main thread.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_create(
+    metal_layer: *mut c_void,
+    width: u32,
+    height: u32,
+    documents_dir: *const c_char,
+    err: *mut c_char,
+    err_cap: usize,
+) -> *mut McApp {
+    let result = (|| -> Result<McApp, String> {
+        if documents_dir.is_null() || metal_layer.is_null() {
+            return Err("null argument".into());
+        }
+        let docs = PathBuf::from(CStr::from_ptr(documents_dir).to_str().map_err(|_| "documents path is not UTF-8")?);
+        let (jar, assets) = find_jar(&docs)?;
+        let platform: Arc<dyn Platform> = Arc::new(NsLog);
+        platform.log(Level::Info, &format!("using jar {}", jar.display()));
+        let instance = Gpu::default_instance();
+        let surface = create_layer_surface(&instance, metal_layer)?;
+        let gpu = Arc::new(Gpu::new(instance, Some(&surface))?);
+        platform.log(Level::Info, &format!("GPU: {}", gpu.adapter_name()));
+        let caps = surface.get_capabilities(&gpu.adapter);
+        let format = mc_render::pick_format(&caps);
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: width.max(1),
+            height: height.max(1),
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+        };
+        surface.configure(&gpu.device, &config);
+        let mut renderer = Renderer::new(gpu, format);
+        let cfg = AppConfig { data_dir: docs, allow_quit: false, touch: true };
+        let app = App::new(&assets, &mut renderer, platform, cfg)?;
+        Ok(McApp { surface, config, renderer, app })
+    })();
+    match result {
+        Ok(a) => Box::into_raw(Box::new(a)),
+        Err(e) => {
+            write_err(&e, err, err_cap);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+unsafe fn create_layer_surface(instance: &wgpu::Instance, layer: *mut c_void) -> Result<wgpu::Surface<'static>, String> {
+    instance
+        .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
+        .map_err(|e| format!("surface: {e}"))
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "macos")))]
+unsafe fn create_layer_surface(_: &wgpu::Instance, _: *mut c_void) -> Result<wgpu::Surface<'static>, String> {
+    Err("CAMetalLayer surfaces exist only on Apple platforms".into())
+}
+
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_resize(a: *mut McApp, width: u32, height: u32) {
+    let Some(a) = a.as_mut() else { return };
+    a.config.width = width.max(1);
+    a.config.height = height.max(1);
+    a.surface.configure(&a.renderer.gpu.device, &a.config);
+}
+
+/// Render one frame. Call from the display link.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_frame(a: *mut McApp) {
+    let Some(a) = a.as_mut() else { return };
+    let frame = match a.surface.get_current_texture() {
+        Ok(f) => f,
+        Err(_) => {
+            a.surface.configure(&a.renderer.gpu.device, &a.config);
+            return;
+        }
+    };
+    let view = frame.texture.create_view(&Default::default());
+    let (w, h) = (a.config.width, a.config.height);
+    let list = a.app.frame(&mut a.renderer, w, h);
+    a.renderer.render(&list, &view, w, h);
+    frame.present();
+}
+
+/// Touch in drawable pixels. phase: 0 began, 1 moved, 2 ended, 3 cancelled.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_touch(a: *mut McApp, phase: i32, x: f32, y: f32) {
+    let Some(a) = a.as_mut() else { return };
+    let ev = match phase {
+        0 => Input::PointerDown { x, y },
+        1 => Input::PointerMove { x, y },
+        2 => Input::PointerUp { x, y },
+        _ => Input::PointerLeave,
+    };
+    a.app.input(ev);
+    if phase >= 2 {
+        // No hover on touch screens: forget the pointer so buttons don't stay highlighted.
+        a.app.input(Input::PointerLeave);
+    }
+}
+
+/// Typed text (UTF-8) from the keyboard.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`; `text` must be a C string.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_text(a: *mut McApp, text: *const c_char) {
+    let (Some(a), false) = (a.as_mut(), text.is_null()) else { return };
+    if let Ok(s) = CStr::from_ptr(text).to_str() {
+        a.app.input(Input::Text(s.to_owned()));
+    }
+}
+
+/// Special keys: 0 backspace, 1 enter, 2 escape, 3 tab, 4 up, 5 down, 6 left, 7 right.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_key(a: *mut McApp, key: i32) {
+    let Some(a) = a.as_mut() else { return };
+    let k = match key {
+        0 => Key::Backspace,
+        1 => Key::Enter,
+        2 => Key::Escape,
+        3 => Key::Tab,
+        4 => Key::Up,
+        5 => Key::Down,
+        6 => Key::Left,
+        7 => Key::Right,
+        _ => return,
+    };
+    a.app.input(Input::Key(k));
+}
+
+/// Whether a text field has focus (show the on-screen keyboard).
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_wants_keyboard(a: *const McApp) -> bool {
+    a.as_ref().is_some_and(|a| a.app.wants_text_input())
+}
+
+/// # Safety
+/// `a` must come from `mcc_app_create` and not be used afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_free(a: *mut McApp) {
+    if !a.is_null() {
+        drop(Box::from_raw(a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_jar_message() {
+        let dir = std::env::temp_dir().join(format!("mcrs-ffi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = find_jar(&dir).err().unwrap();
+        assert!(e.contains("1.20.4"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

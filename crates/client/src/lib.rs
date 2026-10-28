@@ -7,7 +7,7 @@ pub mod session;
 
 pub use auth::Account;
 pub use conn::{query_status, ClientError, ServerStatus};
-pub use session::{Event, Session, SessionConfig, Stats};
+pub use session::{Event, Session, SessionConfig, Stats, Translator};
 
 /// Split "host[:port]" with the default port 25565. IPv6 literals use "[::1]:25565".
 /// SRV records are not resolved (documented limitation).

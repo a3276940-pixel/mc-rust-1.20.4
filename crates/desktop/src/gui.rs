@@ -1,0 +1,313 @@
+//! `mc-rs` — the desktop window (Windows/Linux debug build of the same app the iPad runs).
+//!
+//!   mc-rs [--jar PATH] [--assets DIR] [--data DIR]
+//!   mc-rs --screenshot OUT.png [--size WxH] [--script "click X Y; wait MS; type TEXT; key enter"]
+//!
+//! Script coordinates are GUI pixels. Screenshot mode renders offscreen; no window opens.
+
+use mc_app::{App, AppConfig, Input, Key};
+use mc_assets::Assets;
+use mc_platform::{Level, Platform};
+use mc_render::{Gpu, Renderer};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::keyboard::{Key as WKey, NamedKey};
+use winit::window::{Window, WindowId};
+
+struct Log(Instant);
+
+impl Platform for Log {
+    fn log(&self, level: Level, msg: &str) {
+        if level <= Level::Info {
+            eprintln!("[{:8.3}] {level:5} {msg}", self.0.elapsed().as_secs_f64());
+        }
+    }
+}
+
+struct Args {
+    jar: Option<PathBuf>,
+    assets: Option<PathBuf>,
+    data: PathBuf,
+    screenshot: Option<PathBuf>,
+    size: (u32, u32),
+    script: String,
+}
+
+fn parse_args() -> Args {
+    let mut a = Args {
+        jar: mc_assets::default_jar_path(),
+        assets: mc_assets::minecraft_dir().map(|d| d.join("assets")).filter(|d| d.join("indexes").exists()),
+        data: default_data_dir(),
+        screenshot: None,
+        size: (854, 480),
+        script: String::new(),
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut it = args.into_iter();
+    while let Some(k) = it.next() {
+        let mut v = || it.next().unwrap_or_else(|| fail(&format!("{k} needs a value")));
+        match k.as_str() {
+            "--jar" => a.jar = Some(PathBuf::from(v())),
+            "--assets" => a.assets = Some(PathBuf::from(v())),
+            "--no-assets" => a.assets = None,
+            "--data" => a.data = PathBuf::from(v()),
+            "--screenshot" => a.screenshot = Some(PathBuf::from(v())),
+            "--size" => {
+                let s = v();
+                let (w, h) = s.split_once('x').unwrap_or_else(|| fail("--size WxH"));
+                a.size = (w.parse().unwrap_or_else(|_| fail("bad width")), h.parse().unwrap_or_else(|_| fail("bad height")));
+            }
+            "--script" => a.script = v(),
+            _ => fail(&format!("unknown argument {k}")),
+        }
+    }
+    a
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("mc-rs: {msg}");
+    std::process::exit(2)
+}
+
+fn default_data_dir() -> PathBuf {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("mc-rs");
+    }
+    std::env::var_os("HOME").map_or(PathBuf::from("mc-rs-data"), |h| PathBuf::from(h).join(".local/share/mc-rs"))
+}
+
+fn open_assets(a: &Args) -> Assets {
+    let jar = a.jar.clone().unwrap_or_else(|| fail("no 1.20.4 client jar found; pass --jar PATH"));
+    Assets::open(&jar, a.assets.as_deref()).unwrap_or_else(|e| fail(&e))
+}
+
+fn main() {
+    let args = parse_args();
+    let platform: Arc<dyn Platform> = Arc::new(Log(Instant::now()));
+    let assets = open_assets(&args);
+    if let Some(out) = args.screenshot.clone() {
+        screenshot(&args, &assets, platform, &out);
+        return;
+    }
+    let event_loop = EventLoop::new().unwrap_or_else(|e| fail(&format!("event loop: {e}")));
+    let mut gui = Gui { args, assets, platform, state: None };
+    event_loop.run_app(&mut gui).unwrap_or_else(|e| fail(&format!("{e}")));
+}
+
+/// Parse and run one script step against the app. Returns how long to keep rendering frames.
+fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
+    let parts: Vec<&str> = step.split_whitespace().collect();
+    match parts.as_slice() {
+        ["click", x, y] => {
+            let (x, y): (f32, f32) = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+            app.input(Input::PointerMove { x: x * scale, y: y * scale });
+            app.input(Input::PointerDown { x: x * scale, y: y * scale });
+            app.input(Input::PointerUp { x: x * scale, y: y * scale });
+        }
+        ["move", x, y] => {
+            let (x, y): (f32, f32) = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
+            app.input(Input::PointerMove { x: x * scale, y: y * scale });
+        }
+        ["wait", ms] => return Duration::from_millis(ms.parse().unwrap_or(0)),
+        ["type", ..] => app.input(Input::Text(step.trim_start()[4..].trim_start().to_owned())),
+        ["key", k] => {
+            let key = match *k {
+                "enter" => Key::Enter,
+                "escape" => Key::Escape,
+                "backspace" => Key::Backspace,
+                "tab" => Key::Tab,
+                "up" => Key::Up,
+                "down" => Key::Down,
+                "chat" => Key::Chat,
+                other => fail(&format!("unknown key {other}")),
+            };
+            app.input(Input::Key(key));
+        }
+        [] => {}
+        _ => fail(&format!("bad script step: {step}")),
+    }
+    Duration::ZERO
+}
+
+fn screenshot(args: &Args, assets: &Assets, platform: Arc<dyn Platform>, out: &PathBuf) {
+    let gpu = Arc::new(Gpu::new(Gpu::default_instance(), None).unwrap_or_else(|e| fail(&e)));
+    platform.log(Level::Info, &format!("GPU: {}", gpu.adapter_name()));
+    let mut renderer = Renderer::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
+    let cfg = AppConfig { data_dir: args.data.clone(), allow_quit: true, touch: false };
+    let mut app = App::new(assets, &mut renderer, platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
+    let (w, h) = args.size;
+    let scale = mc_app::gui_scale(w, h) as f32;
+    // First frame establishes the GUI size for hit-testing.
+    app.frame(&mut renderer, w, h);
+    for step in args.script.split(';') {
+        let wait = run_step(&mut app, step.trim(), scale);
+        let until = Instant::now() + wait;
+        loop {
+            app.frame(&mut renderer, w, h);
+            if Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+    }
+    let t = Instant::now();
+    let list = app.frame(&mut renderer, w, h);
+    let rgba = renderer.render_to_rgba(&list, w, h);
+    platform.log(Level::Info, &format!("rendered {w}x{h} in {:.1} ms ({} vertices)", t.elapsed().as_secs_f64() * 1000.0, list.verts.len()));
+    let img = mc_assets::Image { width: w, height: h, rgba };
+    std::fs::write(out, mc_assets::png::encode(&img)).unwrap_or_else(|e| fail(&format!("{}: {e}", out.display())));
+    platform.log(Level::Info, &format!("wrote {}", out.display()));
+}
+
+struct State {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    app: App,
+    cursor: PhysicalPosition<f64>,
+    frames: u32,
+    fps_since: Instant,
+}
+
+struct Gui {
+    args: Args,
+    assets: Assets,
+    platform: Arc<dyn Platform>,
+    state: Option<State>,
+}
+
+impl ApplicationHandler for Gui {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes().with_title("mc-rs").with_inner_size(LogicalSize::new(854.0, 480.0));
+        let window = Arc::new(el.create_window(attrs).unwrap_or_else(|e| fail(&format!("window: {e}"))));
+        let instance = Gpu::default_instance();
+        let surface = instance.create_surface(window.clone()).unwrap_or_else(|e| fail(&format!("surface: {e}")));
+        let gpu = Arc::new(Gpu::new(instance, Some(&surface)).unwrap_or_else(|e| fail(&e)));
+        self.platform.log(Level::Info, &format!("GPU: {}", gpu.adapter_name()));
+        let caps = surface.get_capabilities(&gpu.adapter);
+        let format = mc_render::pick_format(&caps);
+        let size = window.inner_size();
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode: wgpu::PresentMode::AutoVsync,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+        };
+        surface.configure(&gpu.device, &config);
+        let mut renderer = Renderer::new(gpu, format);
+        let cfg = AppConfig { data_dir: self.args.data.clone(), allow_quit: true, touch: false };
+        let app = App::new(&self.assets, &mut renderer, self.platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
+        self.state = Some(State {
+            window,
+            surface,
+            config,
+            renderer,
+            app,
+            cursor: PhysicalPosition::new(0.0, 0.0),
+            frames: 0,
+            fps_since: Instant::now(),
+        });
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(s) = &mut self.state else { return };
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(size) => {
+                s.config.width = size.width.max(1);
+                s.config.height = size.height.max(1);
+                s.surface.configure(&s.renderer.gpu.device, &s.config);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                s.cursor = position;
+                s.app.input(Input::PointerMove { x: position.x as f32, y: position.y as f32 });
+            }
+            WindowEvent::CursorLeft { .. } => s.app.input(Input::PointerLeave),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
+                s.app.input(Input::PointerDown { x: s.cursor.x as f32, y: s.cursor.y as f32 });
+            }
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                s.app.input(Input::PointerUp { x: s.cursor.x as f32, y: s.cursor.y as f32 });
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 20.0,
+                };
+                s.app.input(Input::Scroll { lines });
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                let named = match &event.logical_key {
+                    WKey::Named(NamedKey::Backspace) => Some(Key::Backspace),
+                    WKey::Named(NamedKey::Delete) => Some(Key::Delete),
+                    WKey::Named(NamedKey::Enter) => Some(Key::Enter),
+                    WKey::Named(NamedKey::Escape) => Some(Key::Escape),
+                    WKey::Named(NamedKey::Tab) => Some(Key::Tab),
+                    WKey::Named(NamedKey::ArrowLeft) => Some(Key::Left),
+                    WKey::Named(NamedKey::ArrowRight) => Some(Key::Right),
+                    WKey::Named(NamedKey::ArrowUp) => Some(Key::Up),
+                    WKey::Named(NamedKey::ArrowDown) => Some(Key::Down),
+                    WKey::Named(NamedKey::Home) => Some(Key::Home),
+                    WKey::Named(NamedKey::End) => Some(Key::End),
+                    _ => None,
+                };
+                if let Some(k) = named {
+                    s.app.input(Input::Key(k));
+                } else if let Some(text) = event.text.as_ref().filter(|t| !t.chars().any(char::is_control)) {
+                    if !s.app.wants_text_input() && text.eq_ignore_ascii_case("t") {
+                        s.app.input(Input::Key(Key::Chat));
+                    } else {
+                        s.app.input(Input::Text(text.to_string()));
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let frame = match s.surface.get_current_texture() {
+                    Ok(f) => f,
+                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                        s.surface.configure(&s.renderer.gpu.device, &s.config);
+                        return;
+                    }
+                    Err(e) => {
+                        self.platform.log(Level::Warn, &format!("surface: {e}"));
+                        return;
+                    }
+                };
+                let view = frame.texture.create_view(&Default::default());
+                let (w, h) = (s.config.width, s.config.height);
+                let list = s.app.frame(&mut s.renderer, w, h);
+                s.renderer.render(&list, &view, w, h);
+                frame.present();
+                s.frames += 1;
+                if s.fps_since.elapsed() >= Duration::from_secs(1) {
+                    s.window.set_title(&format!("mc-rs — {} fps", s.frames));
+                    s.frames = 0;
+                    s.fps_since = Instant::now();
+                }
+                if s.app.wants_quit() {
+                    el.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
+        if let Some(s) = &self.state {
+            s.window.request_redraw();
+        }
+    }
+}

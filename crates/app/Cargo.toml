@@ -1,0 +1,15 @@
+[package]
+name = "mc-app"
+description = "Client application: vanilla-style screens, server list, connection flow (shared by desktop and iOS)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mc-protocol.workspace = true
+mc-platform.workspace = true
+mc-client.workspace = true
+mc-world.workspace = true
+mc-assets.workspace = true
+mc-render.workspace = true

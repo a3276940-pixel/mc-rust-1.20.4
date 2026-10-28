@@ -15,3 +15,7 @@ crate-type = ["staticlib", "rlib"]
 mc-protocol.workspace = true
 mc-platform.workspace = true
 mc-client.workspace = true
+mc-assets.workspace = true
+mc-render.workspace = true
+mc-app.workspace = true
+wgpu = "23.0.1"

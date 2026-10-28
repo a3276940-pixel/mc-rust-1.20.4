@@ -1,0 +1,11 @@
+[package]
+name = "mc-render"
+description = "wgpu renderer: GUI quad batches and the title panorama (world rendering arrives in step 3)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# GPU abstraction: Metal on iOS, DX12/Vulkan on the desktop debug build. Required by the brief.
+wgpu = "23.0.1"

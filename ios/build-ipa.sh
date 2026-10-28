@@ -21,7 +21,8 @@ xcrun --sdk iphoneos clang \
     -fobjc-arc -O2 -Iios \
     ios/main.m "$LIB" \
     -framework UIKit -framework Foundation -framework Security -framework SystemConfiguration \
-    -lresolv -o "$APP/mcrs"
+    -framework Metal -framework QuartzCore -framework CoreGraphics -framework UniformTypeIdentifiers \
+    -lobjc -lresolv -o "$APP/mcrs"
 cp ios/Info.plist "$APP/Info.plist"
 plutil -lint "$APP/Info.plist"
 # Ad-hoc signature only; harmless for SideStore, which re-signs with the user's certificate.

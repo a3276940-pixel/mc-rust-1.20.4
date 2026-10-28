@@ -1,0 +1,12 @@
+[package]
+name = "mc-assets"
+description = "Reads textures, fonts and language files from the user's own 1.20.4 client jar at runtime"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mc-protocol.workspace = true
+# Raw DEFLATE for zip entries and zlib for PNG; already used by mc-protocol.
+miniz_oxide = "0.8"
