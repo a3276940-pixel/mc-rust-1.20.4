@@ -5,23 +5,39 @@ use crate::registry::BlockState;
 use mc_protocol::codec::{BlockPos, Reader, Result};
 use std::collections::HashMap;
 
+/// Side length of a meshing neighbourhood: 16 plus a one-block border.
+pub const N: usize = 18;
+const N3: usize = N * N * N;
+
+/// A section with its one-block border. Index `(y * 18 + z) * 18 + x`, where 0 is the border.
+pub struct Neighborhood {
+    pub blocks: Vec<u16>,
+    pub sky: Vec<u8>,
+    pub block_light: Vec<u8>,
+    /// Biome id per column of the section (index z * 16 + x), sampled at its middle.
+    pub biomes: Vec<u32>,
+}
+
 pub struct World {
     pub shape: WorldShape,
     chunks: HashMap<(i32, i32), Chunk>,
     center: (i32, i32),
     view_distance: i32,
-    /// Chunks that changed since the last `take_dirty` (for remeshing in step 3).
+    /// Chunks that changed since the last `take_dirty` (to remesh).
     dirty: Vec<(i32, i32)>,
+    /// Chunks dropped since the last `take_removed` (to free their meshes).
+    removed: Vec<(i32, i32)>,
 }
 
 impl World {
     pub fn new(shape: WorldShape, view_distance: i32) -> Self {
-        World { shape, chunks: HashMap::new(), center: (0, 0), view_distance, dirty: Vec::new() }
+        World { shape, chunks: HashMap::new(), center: (0, 0), view_distance, dirty: Vec::new(), removed: Vec::new() }
     }
 
     /// Dimension change or respawn: drop everything.
     pub fn reset(&mut self, shape: WorldShape) {
         self.shape = shape;
+        self.removed.extend(self.chunks.keys().copied());
         self.chunks.clear();
         self.dirty.clear();
     }
@@ -52,7 +68,9 @@ impl World {
     }
 
     pub fn unload(&mut self, x: i32, z: i32) {
-        self.chunks.remove(&(x, z));
+        if self.chunks.remove(&(x, z)).is_some() {
+            self.removed.push((x, z));
+        }
     }
 
     /// Set Center Chunk. Chunks well outside the view distance are dropped even if the server
@@ -70,7 +88,14 @@ impl World {
     fn evict(&mut self) {
         let (cx, cz) = self.center;
         let keep = self.view_distance + 3;
-        self.chunks.retain(|&(x, z), _| (x - cx).abs() <= keep && (z - cz).abs() <= keep);
+        let removed = &mut self.removed;
+        self.chunks.retain(|&(x, z), _| {
+            let keep_it = (x - cx).abs() <= keep && (z - cz).abs() <= keep;
+            if !keep_it {
+                removed.push((x, z));
+            }
+            keep_it
+        });
     }
 
     fn mark(&mut self, key: (i32, i32)) {
@@ -81,6 +106,59 @@ impl World {
 
     pub fn take_dirty(&mut self) -> Vec<(i32, i32)> {
         std::mem::take(&mut self.dirty)
+    }
+
+    pub fn take_removed(&mut self) -> Vec<(i32, i32)> {
+        std::mem::take(&mut self.removed)
+    }
+
+    /// Section `sy` (absolute section y, i.e. block y >> 4) of chunk (cx, cz) plus a one-block
+    /// border from neighbouring sections and chunks, for meshing. `None` if the chunk is absent.
+    pub fn neighborhood(&self, cx: i32, sy: i32, cz: i32) -> Option<Neighborhood> {
+        self.chunks.get(&(cx, cz))?;
+        let mut n = Neighborhood {
+            blocks: vec![0; N3],
+            sky: vec![0; N3],
+            block_light: vec![0; N3],
+            biomes: vec![0; 256],
+        };
+        let near: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| std::array::from_fn(|dx| self.chunks.get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))));
+        let y0 = sy * 16;
+        for ly in 0..18 {
+            let y = y0 + ly as i32 - 1;
+            for lz in 0..18 {
+                let wz = lz as i32 - 1;
+                let (dz, z) = (((wz >> 4) + 1) as usize, (wz & 15) as usize);
+                for lx in 0..18 {
+                    let wx = lx as i32 - 1;
+                    let (dx, x) = (((wx >> 4) + 1) as usize, (wx & 15) as usize);
+                    let i = (ly * 18 + lz) * 18 + lx;
+                    match near[dz][dx] {
+                        Some(c) => {
+                            n.blocks[i] = c.block(x, y, z).0;
+                            n.sky[i] = c.sky_light(x, y, z);
+                            n.block_light[i] = c.block_light(x, y, z);
+                        }
+                        // Missing neighbours: air in full daylight, so border faces are drawn and lit.
+                        None => n.sky[i] = 15,
+                    }
+                }
+            }
+        }
+        let center = near[1][1].unwrap();
+        for z in 0..16 {
+            for x in 0..16 {
+                n.biomes[z * 16 + x] = center.biome(x, y0 + 8, z);
+            }
+        }
+        Some(n)
+    }
+
+    /// True if the section holds no blocks at all (nothing to mesh).
+    pub fn section_empty(&self, cx: i32, sy: i32, cz: i32) -> bool {
+        let Some(c) = self.chunks.get(&(cx, cz)) else { return true };
+        let i = sy - (self.shape.min_y >> 4);
+        i < 0 || i as usize >= c.sections.len() || c.sections[i as usize].block_count == 0
     }
 
     pub fn block(&self, x: i32, y: i32, z: i32) -> BlockState {

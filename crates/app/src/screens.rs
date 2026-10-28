@@ -265,6 +265,11 @@ impl App {
         self.refresh_pings();
     }
 
+    /// True if an active button is under the point (in game, other touches turn the camera).
+    pub(crate) fn button_at(&self, mx: f32, my: f32) -> bool {
+        self.buttons().iter().any(|(_, b)| b.clicked(mx, my))
+    }
+
     pub(crate) fn click(&mut self, mx: f32, my: f32) {
         for (a, b) in self.buttons() {
             if b.clicked(mx, my) {
@@ -541,14 +546,12 @@ impl App {
     fn draw_game(&self, d: &mut DrawList) {
         let g = &self.gfx;
         let (w, h) = (self.gui_w, self.gui_h);
-        // World rendering is step 3: show the daytime sky colour behind the HUD.
-        d.clear = [0.47, 0.65, 1.0];
         if let Some(c) = g.sprite("gui/sprites/hud/crosshair") {
             g.blit_sprite(d, c, ((w - c.w) / 2.0).floor(), ((h - c.h) / 2.0).floor(), c.w, c.h);
         }
         // Debug overlay in F3 style (grey boxes, no shadow).
         if let Some(game) = &self.game {
-            let mut lines = vec![format!("Minecraft 1.20.4 (mc-rs) — {}", game.address)];
+            let mut lines = vec![format!("Minecraft 1.20.4 (mc-rs) {:.0} fps — {}", self.fps, game.address)];
             if let Some(p) = game.pos {
                 lines.push(format!("XYZ: {:.3} / {:.5} / {:.3}", p[0], p[1], p[2]));
                 let (bx, by, bz) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
@@ -559,8 +562,19 @@ impl App {
                     lines.push(format!("Standing on: {b}"));
                 }
             }
+            lines.push(format!("Facing: yaw {:.1} pitch {:.1}", game.yaw, game.pitch));
             lines.push(format!("Chunks loaded: {} ({:.1} MiB)", game.world.len(), game.world.heap_bytes() as f64 / 1048576.0));
-            lines.push("World rendering arrives in step 3".into());
+            let ws = &self.world_stats;
+            lines.push(format!(
+                "Sections: {} drawn / {} meshed, {}k quads, {:.1} MiB GPU",
+                ws.drawn_sections,
+                ws.sections,
+                ws.drawn_quads / 1000,
+                ws.gpu_bytes as f64 / 1048576.0
+            ));
+            let ms = &self.view.stats;
+            let avg = ms.mesh_time.as_secs_f64() * 1000.0 / ms.meshed.max(1) as f64;
+            lines.push(format!("Meshing: {} in flight, {} chunks waiting, {avg:.2} ms/section", ms.in_flight, ms.pending_chunks));
             for (i, l) in lines.iter().enumerate() {
                 let y = 2.0 + i as f32 * 9.0;
                 g.fill(d, 1.0, y - 1.0, g.width(l) + 1.0, 9.0, 0x90505050);

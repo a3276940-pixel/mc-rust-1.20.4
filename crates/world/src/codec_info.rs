@@ -12,6 +12,61 @@ pub struct RegistryInfo {
     pub biomes: Vec<String>,
     /// Chat types by network id: (translation key, parameter names like "sender"/"content").
     pub chat_types: Vec<(String, Vec<String>)>,
+    /// Climate and colour overrides per biome network id (for grass/foliage/water tints).
+    pub biome_climate: Vec<BiomeClimate>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BiomeClimate {
+    pub temperature: f32,
+    pub downfall: f32,
+    pub water_color: u32,
+    pub sky_color: u32,
+    pub grass_color: Option<u32>,
+    pub foliage_color: Option<u32>,
+    /// `grass_color_modifier`: 0 none, 1 dark_forest, 2 swamp.
+    pub grass_modifier: u8,
+}
+
+impl Default for BiomeClimate {
+    /// Plains.
+    fn default() -> Self {
+        BiomeClimate {
+            temperature: 0.8,
+            downfall: 0.4,
+            water_color: 0x3F76E4,
+            sky_color: 0x78A7FF,
+            grass_color: None,
+            foliage_color: None,
+            grass_modifier: 0,
+        }
+    }
+}
+
+fn climate(el: Option<&Nbt>) -> BiomeClimate {
+    let mut c = BiomeClimate::default();
+    let Some(el) = el else { return c };
+    let f = |n: Option<&Nbt>| match n {
+        Some(Nbt::Float(v)) => Some(*v),
+        Some(Nbt::Double(v)) => Some(*v as f32),
+        Some(other) => other.as_i64().map(|v| v as f32),
+        None => None,
+    };
+    c.temperature = f(el.get("temperature")).unwrap_or(c.temperature);
+    c.downfall = f(el.get("downfall")).unwrap_or(c.downfall);
+    if let Some(fx) = el.get("effects") {
+        let color = |k: &str| fx.get(k).and_then(Nbt::as_i64).map(|v| v as u32 & 0xFFFFFF);
+        c.water_color = color("water_color").unwrap_or(c.water_color);
+        c.sky_color = color("sky_color").unwrap_or(c.sky_color);
+        c.grass_color = color("grass_color");
+        c.foliage_color = color("foliage_color");
+        c.grass_modifier = match fx.get("grass_color_modifier").and_then(Nbt::as_str) {
+            Some("dark_forest") => 1,
+            Some("swamp") => 2,
+            _ => 0,
+        };
+    }
+    c
 }
 
 fn entries<'a>(codec: &'a Nbt, registry: &str) -> impl Iterator<Item = (&'a str, i64, Option<&'a Nbt>)> {
@@ -33,9 +88,11 @@ impl RegistryInfo {
                 info.dimension_types.insert(name.to_owned(), (min_y as i32, height as i32));
             }
         }
-        let mut biomes: Vec<(i64, &str)> = entries(codec, "minecraft:worldgen/biome").map(|(n, id, _)| (id, n)).collect();
-        biomes.sort();
-        info.biomes = biomes.into_iter().map(|(_, n)| n.to_owned()).collect();
+        let mut biomes: Vec<(i64, &str, BiomeClimate)> =
+            entries(codec, "minecraft:worldgen/biome").map(|(n, id, el)| (id, n, climate(el))).collect();
+        biomes.sort_by_key(|b| b.0);
+        info.biome_climate = biomes.iter().map(|b| b.2).collect();
+        info.biomes = biomes.into_iter().map(|(_, n, _)| n.to_owned()).collect();
         let mut chat: Vec<(i64, (String, Vec<String>))> = entries(codec, "minecraft:chat_type")
             .filter_map(|(_, id, el)| {
                 let decoration = el?.get("chat")?;

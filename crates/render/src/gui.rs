@@ -28,13 +28,15 @@ pub struct DrawList {
     pub gui_h: f32,
     pub clear: [f32; 3],
     pub panorama: Option<PanoramaDraw>,
+    /// Camera for the world pass; `None` on menu screens.
+    pub world: Option<crate::world::WorldFrame>,
     pub verts: Vec<Vertex>,
     pub batches: Vec<(TextureId, Range<u32>)>,
 }
 
 impl DrawList {
     pub fn new(gui_w: f32, gui_h: f32) -> DrawList {
-        DrawList { gui_w, gui_h, clear: [0.0; 3], panorama: None, verts: Vec::new(), batches: Vec::new() }
+        DrawList { gui_w, gui_h, clear: [0.0; 3], panorama: None, world: None, verts: Vec::new(), batches: Vec::new() }
     }
 
     /// Append a quad given its four corners (top-left, top-right, bottom-right, bottom-left).

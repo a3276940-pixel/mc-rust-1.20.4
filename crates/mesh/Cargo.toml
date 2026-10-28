@@ -1,0 +1,12 @@
+[package]
+name = "mc-mesh"
+description = "Block models and texture atlas from the user's jar, and chunk-section meshing"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mc-protocol.workspace = true
+mc-world.workspace = true
+mc-assets.workspace = true

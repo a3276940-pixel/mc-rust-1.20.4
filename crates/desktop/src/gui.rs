@@ -113,6 +113,12 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
             let (x, y): (f32, f32) = (x.parse().unwrap_or(0.0), y.parse().unwrap_or(0.0));
             app.input(Input::PointerMove { x: x * scale, y: y * scale });
         }
+        ["drag", x1, y1, x2, y2] => {
+            let p = |v: &str| v.parse::<f32>().unwrap_or(0.0) * scale;
+            app.input(Input::PointerDown { x: p(x1), y: p(y1) });
+            app.input(Input::PointerMove { x: p(x2), y: p(y2) });
+            app.input(Input::PointerUp { x: p(x2), y: p(y2) });
+        }
         ["wait", ms] => return Duration::from_millis(ms.parse().unwrap_or(0)),
         ["type", ..] => app.input(Input::Text(step.trim_start()[4..].trim_start().to_owned())),
         ["key", k] => {
@@ -142,19 +148,56 @@ fn screenshot(args: &Args, assets: &Assets, platform: Arc<dyn Platform>, out: &P
     let mut app = App::new(assets, &mut renderer, platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
     let (w, h) = args.size;
     let scale = mc_app::gui_scale(w, h) as f32;
+    // Every frame is rendered offscreen, as in the window, so GPU statistics and timings are real.
+    let target = renderer.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screenshot frames"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: renderer.format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let mut frame_times = Vec::new();
+    let mut step_frame = |app: &mut App, renderer: &mut Renderer| {
+        let t = Instant::now();
+        let list = app.frame(renderer, w, h);
+        renderer.render(&list, &view, w, h);
+        renderer.gpu.device.poll(wgpu::Maintain::Wait);
+        frame_times.push(t.elapsed());
+    };
     // First frame establishes the GUI size for hit-testing.
-    app.frame(&mut renderer, w, h);
+    step_frame(&mut app, &mut renderer);
     for step in args.script.split(';') {
         let wait = run_step(&mut app, step.trim(), scale);
         let until = Instant::now() + wait;
         loop {
-            app.frame(&mut renderer, w, h);
+            step_frame(&mut app, &mut renderer);
             if Instant::now() >= until {
                 break;
             }
             std::thread::sleep(Duration::from_millis(16));
         }
     }
+    let tail: Vec<f64> = frame_times.iter().rev().take(60).map(|d| d.as_secs_f64() * 1000.0).collect();
+    if !tail.is_empty() {
+        let avg = tail.iter().sum::<f64>() / tail.len() as f64;
+        let max = tail.iter().cloned().fold(0.0, f64::max);
+        platform.log(Level::Info, &format!("last {} frames: avg {avg:.2} ms, max {max:.2} ms (CPU+GPU, synchronous)", tail.len()));
+    }
+    let ws = renderer.world_stats();
+    platform.log(
+        Level::Info,
+        &format!(
+            "world: {} sections, {} drawn, {} quads drawn, {:.1} MiB vertex data",
+            ws.sections,
+            ws.drawn_sections,
+            ws.drawn_quads,
+            ws.gpu_bytes as f64 / 1048576.0
+        ),
+    );
     let t = Instant::now();
     let list = app.frame(&mut renderer, w, h);
     let rgba = renderer.render_to_rgba(&list, w, h);

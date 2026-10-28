@@ -13,3 +13,4 @@ mc-client.workspace = true
 mc-world.workspace = true
 mc-assets.workspace = true
 mc-render.workspace = true
+mc-mesh.workspace = true

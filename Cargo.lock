@@ -746,6 +746,7 @@ version = "0.1.0"
 dependencies = [
  "mc-assets",
  "mc-client",
+ "mc-mesh",
  "mc-platform",
  "mc-protocol",
  "mc-render",
@@ -794,6 +795,15 @@ dependencies = [
  "mc-protocol",
  "mc-render",
  "wgpu",
+]
+
+[[package]]
+name = "mc-mesh"
+version = "0.1.0"
+dependencies = [
+ "mc-assets",
+ "mc-protocol",
+ "mc-world",
 ]
 
 [[package]]

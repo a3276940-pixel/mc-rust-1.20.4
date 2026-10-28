@@ -622,6 +622,23 @@ impl Packet for SetPlayerPositionRotation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetPlayerRotation {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for SetPlayerRotation {
+    const ID: i32 = 0x19;
+    fn encode(&self, w: &mut Writer) {
+        w.f32(self.yaw).f32(self.pitch).bool(self.on_ground);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetPlayerRotation { yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? })
+    }
+}
+
 scalar_packet!(SetPlayerOnGround(bool), 0x1A, bool);
 scalar_packet!(Pong(i32), 0x24, i32);
 wrapper_packet!(SResourcePackResponse(ResourcePackResponse), 0x28);
@@ -725,6 +742,7 @@ mod tests {
         round_trip(SKeepAlive(-9));
         round_trip(SetPlayerPosition { x: 0.5, y: 65.0, z: 0.5, on_ground: true });
         round_trip(SetPlayerPositionRotation { x: 0.5, y: 65.0, z: 0.5, yaw: 1.0, pitch: 2.0, on_ground: false });
+        round_trip(SetPlayerRotation { yaw: 90.0, pitch: -12.5, on_ground: true });
         round_trip(SetPlayerOnGround(true));
         round_trip(Pong(5));
     }

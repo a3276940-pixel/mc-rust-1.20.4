@@ -5,6 +5,7 @@ members = [
     "crates/platform",
     "crates/world",
     "crates/assets",
+    "crates/mesh",
     "crates/render",
     "crates/app",
     "crates/client",
@@ -23,6 +24,7 @@ mc-protocol = { path = "crates/protocol" }
 mc-platform = { path = "crates/platform" }
 mc-world = { path = "crates/world" }
 mc-assets = { path = "crates/assets" }
+mc-mesh = { path = "crates/mesh" }
 mc-render = { path = "crates/render" }
 mc-app = { path = "crates/app" }
 mc-client = { path = "crates/client" }

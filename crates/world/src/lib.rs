@@ -8,6 +8,6 @@ pub mod registry;
 pub mod store;
 
 pub use chunk::{Chunk, WorldShape};
-pub use codec_info::RegistryInfo;
+pub use codec_info::{BiomeClimate, RegistryInfo};
 pub use registry::BlockState;
-pub use store::World;
+pub use store::{Neighborhood, World};

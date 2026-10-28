@@ -5,6 +5,7 @@
 pub mod gfx;
 mod screens;
 pub mod servers;
+mod view;
 pub mod widgets;
 
 use gfx::{Gfx, Sprite};
@@ -16,6 +17,7 @@ use mc_render::{DrawList, Renderer};
 use mc_world::{RegistryInfo, World, WorldShape};
 use screens::Screen;
 use servers::{PingState, Pinger, ServerEntry};
+use view::WorldView;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -68,6 +70,11 @@ pub(crate) struct Game {
     pub pos: Option<[f64; 3]>,
     pub chat: Vec<(String, Instant)>,
     pub dimension: String,
+    /// Camera rotation in degrees (Minecraft convention); set by server teleports and dragging.
+    pub yaw: f32,
+    pub pitch: f32,
+    rot_sent: (f32, f32),
+    rot_sent_at: Instant,
 }
 
 pub struct App {
@@ -99,6 +106,12 @@ pub struct App {
     pub(crate) taps: u64,
     /// Chunks; sent to the server in Client Information.
     pub(crate) render_distance: i32,
+    pub(crate) view: WorldView,
+    /// Pointer position (GUI px) while dragging to look around in game.
+    look_drag: Option<(f32, f32)>,
+    /// Last frame's renderer statistics and smoothed frame rate, for the debug overlay.
+    pub(crate) world_stats: mc_render::WorldStats,
+    pub(crate) fps: f32,
 }
 
 /// Vanilla's automatic GUI scale: the largest integer keeping at least 320x240 GUI pixels.
@@ -115,6 +128,7 @@ impl App {
         let gfx = Gfx::load(assets, renderer)?;
         let lang = Arc::new(assets.lang()?);
         let has_panorama = load_panorama(assets, renderer);
+        let view = WorldView::new(assets, renderer, &*platform);
         let splashes = assets.splashes();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
         let splash = splashes.get(seed % splashes.len().max(1)).cloned().unwrap_or_default();
@@ -156,6 +170,10 @@ impl App {
             frames: 0,
             taps: 0,
             render_distance,
+            view,
+            look_drag: None,
+            world_stats: Default::default(),
+            fps: 0.0,
         })
     }
 
@@ -179,7 +197,16 @@ impl App {
     pub fn input(&mut self, ev: Input) {
         let to_gui = |x: f32, y: f32, s: f32| (x / s, y / s);
         match ev {
-            Input::PointerMove { x, y } => self.mouse = Some(to_gui(x, y, self.scale)),
+            Input::PointerMove { x, y } => {
+                let (gx, gy) = to_gui(x, y, self.scale);
+                self.mouse = Some((gx, gy));
+                if let (Some((lx, ly)), Some(g)) = (self.look_drag, &mut self.game) {
+                    // Half a degree per GUI pixel: a full-width drag turns roughly 180 degrees.
+                    g.yaw = (g.yaw + (gx - lx) * 0.5).rem_euclid(360.0);
+                    g.pitch = (g.pitch + (gy - ly) * 0.5).clamp(-90.0, 90.0);
+                    self.look_drag = Some((gx, gy));
+                }
+            }
             Input::PointerLeave => self.mouse = None,
             Input::PointerDown { x, y } => {
                 let (gx, gy) = to_gui(x, y, self.scale);
@@ -188,9 +215,13 @@ impl App {
                     self.platform.log(Level::Info, &format!("tap {} at {x:.0},{y:.0} px = {gx:.1},{gy:.1} gui (scale {})", self.taps, self.scale));
                 }
                 self.mouse = Some((gx, gy));
-                self.click(gx, gy);
+                if matches!(self.screen, Screen::Game) && !self.button_at(gx, gy) {
+                    self.look_drag = Some((gx, gy));
+                } else {
+                    self.click(gx, gy);
+                }
             }
-            Input::PointerUp { .. } => {}
+            Input::PointerUp { .. } => self.look_drag = None,
             Input::Scroll { lines } => self.scroll(lines),
             Input::Text(t) => self.text(&t),
             Input::Key(k) => self.key(k),
@@ -209,9 +240,24 @@ impl App {
         self.gui_h = h as f32 / self.scale;
         // Vanilla: 0.1 degrees per tick.
         self.spin = (self.spin + dt * 20.0 * 0.1) % 360.0;
+        if dt > 0.0 {
+            self.fps = self.fps * 0.95 + (1.0 / dt) * 0.05;
+        }
+        self.world_stats = renderer.world_stats();
         self.poll_pings(renderer);
-        self.poll_game();
+        self.poll_game(renderer);
         let mut d = DrawList::new(self.gui_w, self.gui_h);
+        if let Some(g) = self.game.as_ref().filter(|g| g.terrain_ready) {
+            if matches!(self.screen, Screen::Game | Screen::Pause | Screen::Chat { .. }) {
+                if let Some(p) = g.pos {
+                    let eye = [p[0], p[1] + 1.62, p[2]];
+                    let sky = self.sky_color(g);
+                    let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
+                    d.clear = [c(16), c(8), c(0)];
+                    d.world = Some(view::world_frame(eye, g.yaw, g.pitch, w as f32 / h.max(1) as f32, self.render_distance, sky));
+                }
+            }
+        }
         self.draw(&mut d);
         d
     }
@@ -290,6 +336,10 @@ impl App {
             pos: None,
             chat: Vec::new(),
             dimension: String::new(),
+            yaw: 0.0,
+            pitch: 0.0,
+            rot_sent: (0.0, 0.0),
+            rot_sent_at: Instant::now(),
         });
         self.screen = Screen::Connecting { status: self.tr("connect.connecting") };
     }
@@ -317,7 +367,7 @@ impl App {
         }
     }
 
-    fn poll_game(&mut self) {
+    fn poll_game(&mut self, renderer: &mut Renderer) {
         let Some(g) = &mut self.game else { return };
         let mut ended = None;
         while let Some(ev) = g.session.try_event() {
@@ -327,10 +377,14 @@ impl App {
                         *status = self.lang.get("connect.joining");
                     }
                 }
-                Event::Registries { codec } => g.registry = RegistryInfo::from_codec(&codec),
+                Event::Registries { codec } => {
+                    g.registry = RegistryInfo::from_codec(&codec);
+                    self.view.set_registry(&g.registry);
+                }
                 Event::Joined { dimension, dimension_type, view_distance, .. } => {
                     g.joined = true;
                     g.dimension = dimension;
+                    self.view.reset(renderer);
                     g.world = World::new(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD), view_distance);
                     if let Screen::Connecting { status } = &mut self.screen {
                         *status = self.lang.get("multiplayer.downloadingTerrain");
@@ -340,8 +394,14 @@ impl App {
                     g.dimension = dimension;
                     g.world.reset(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD));
                     g.terrain_ready = false;
+                    self.view.reset(renderer);
                 }
-                Event::Teleported { pos, .. } => g.pos = Some(pos),
+                Event::Teleported { pos, rot } => {
+                    g.pos = Some(pos);
+                    g.yaw = rot[0];
+                    g.pitch = rot[1];
+                    g.rot_sent = (rot[0], rot[1]);
+                }
                 Event::CenterChunk { x, z } => g.world.set_center(x, z),
                 Event::ChunkLoaded { body, .. } => {
                     if let Err(e) = g.world.load_chunk(&body) {
@@ -377,6 +437,16 @@ impl App {
                 Event::Disconnected { reason } => ended = Some(reason),
             }
         }
+        if let Some(p) = g.pos {
+            let center = ((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4);
+            self.view.update(&mut g.world, renderer, center);
+        }
+        // Tell the server where we look (vanilla sends rotation at most once per tick).
+        if (g.yaw, g.pitch) != g.rot_sent && g.rot_sent_at.elapsed() >= Duration::from_millis(50) && g.pos.is_some() {
+            let _ = g.session.send(&play::SetPlayerRotation { yaw: g.yaw, pitch: g.pitch, on_ground: true });
+            g.rot_sent = (g.yaw, g.pitch);
+            g.rot_sent_at = Instant::now();
+        }
         // Vanilla leaves "Loading terrain..." once the player's chunk is present.
         if g.joined && !g.terrain_ready {
             if let Some(p) = g.pos {
@@ -391,11 +461,25 @@ impl App {
         if let Some(reason) = ended {
             let was_joined = g.joined;
             self.game = None;
+            self.view.reset(renderer);
             if !matches!(self.screen, Screen::Multiplayer { .. } | Screen::Title) {
                 let title = if was_joined { self.tr("disconnect.lost") } else { self.tr("connect.failed") };
                 self.screen = Screen::Disconnected { title, reason };
             }
         }
+    }
+}
+
+impl App {
+    /// The sky colour of the biome the player stands in (plains blue if unknown).
+    fn sky_color(&self, g: &Game) -> u32 {
+        let Some(p) = g.pos else { return 0x78A7FF };
+        let (x, y, z) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
+        g.world
+            .chunk(x >> 4, z >> 4)
+            .map(|c| c.biome((x & 15) as usize, y, (z & 15) as usize))
+            .and_then(|b| g.registry.biome_climate.get(b as usize))
+            .map_or(0x78A7FF, |c| c.sky_color)
     }
 }
 

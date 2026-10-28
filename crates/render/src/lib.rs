@@ -6,8 +6,10 @@
 
 mod gui;
 mod panorama;
+mod world;
 
 pub use gui::{DrawList, TextureId, Vertex};
+pub use world::{SectionUpload, WorldFrame, WorldStats};
 pub use panorama::Panorama;
 
 use std::future::Future;
@@ -81,19 +83,53 @@ pub fn pick_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
     caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0])
 }
 
-/// GUI + panorama renderer for one output format.
+/// World, panorama and GUI renderer for one output format.
 pub struct Renderer {
     pub gpu: Arc<Gpu>,
     pub format: wgpu::TextureFormat,
     gui: gui::GuiPipeline,
     panorama: panorama::PanoramaPipeline,
+    world: Option<world::WorldRenderer>,
 }
 
 impl Renderer {
     pub fn new(gpu: Arc<Gpu>, format: wgpu::TextureFormat) -> Renderer {
         let gui = gui::GuiPipeline::new(&gpu.device, format);
         let panorama = panorama::PanoramaPipeline::new(&gpu.device, format);
-        Renderer { gpu, format, gui, panorama }
+        Renderer { gpu, format, gui, panorama, world: None }
+    }
+
+    /// Set up the world pass with the block atlas (RGBA8, `cell_px`-pixel cells).
+    pub fn init_world(&mut self, width: u32, height: u32, rgba: &[u8], cell_px: u32) {
+        self.world = Some(world::WorldRenderer::new(&self.gpu.device, &self.gpu.queue, self.format, (width, height, rgba), cell_px));
+    }
+
+    pub fn upload_section(&mut self, s: &SectionUpload) {
+        if let Some(w) = &mut self.world {
+            w.upload(&self.gpu.device, s);
+        }
+    }
+
+    pub fn remove_section(&mut self, key: (i32, i32, i32)) {
+        if let Some(w) = &mut self.world {
+            w.remove_section(key);
+        }
+    }
+
+    pub fn remove_chunk(&mut self, cx: i32, cz: i32) {
+        if let Some(w) = &mut self.world {
+            w.remove_chunk(cx, cz);
+        }
+    }
+
+    pub fn clear_world(&mut self) {
+        if let Some(w) = &mut self.world {
+            w.clear();
+        }
+    }
+
+    pub fn world_stats(&self) -> WorldStats {
+        self.world.as_ref().map(|w| w.stats).unwrap_or_default()
     }
 
     /// Upload an RGBA8 image; returns a handle for draw lists.
@@ -122,21 +158,38 @@ impl Renderer {
             self.panorama.prepare(&self.gpu.queue, p, w as f32 / h.max(1) as f32);
         }
         self.gui.prepare(device, &self.gpu.queue, list);
-        {
+        let clear = wgpu::Color { r: list.clear[0] as f64, g: list.clear[1] as f64, b: list.clear[2] as f64, a: 1.0 };
+        let mut gui_load = wgpu::LoadOp::Clear(clear);
+        // World pass (needs a depth buffer, so it can't share a pass with the GUI pipelines).
+        if let (Some(frame), Some(world)) = (&list.world, &mut self.world) {
+            let order = world.prepare(device, &self.gpu.queue, frame);
+            world.ensure_depth(device, w, h);
+            let world = &*world;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("main"),
+                label: Some("world"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: list.clear[0] as f64,
-                            g: list.clear[1] as f64,
-                            b: list.clear[2] as f64,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: world.depth().expect("depth buffer"),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            world.draw(&mut pass, &order);
+            gui_load = wgpu::LoadOp::Load;
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("gui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: gui_load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
