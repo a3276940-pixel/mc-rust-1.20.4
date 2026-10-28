@@ -2,3 +2,6 @@
 /build
 *.ipa
 .DS_Store
+
+# Written by the game bootstrap when running tools/extract-physics or tools/packet-ids.
+/logs/
