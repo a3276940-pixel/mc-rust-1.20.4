@@ -1,0 +1,16 @@
+[package]
+name = "mc-protocol"
+description = "Minecraft Java Edition 1.20.4 (protocol 765) wire format, NBT, crypto and packets"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# AES-128 block cipher for the CFB8 stream. Constant-time and uses the ARMv8 AES
+# instructions on iPad; hand-rolling AES would be slower and riskier.
+aes = "0.8.4"
+# zlib for packet compression. Pure Rust (no C toolchain for iOS), single small dep.
+miniz_oxide = "0.8"
+# OS randomness for the shared secret and RSA padding (SecRandomCopyBytes on iOS).
+getrandom = "0.2.15"

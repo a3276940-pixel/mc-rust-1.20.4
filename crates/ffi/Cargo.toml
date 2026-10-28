@@ -1,0 +1,17 @@
+[package]
+name = "mc-ffi"
+description = "C ABI over mc-client, linked as a static library into the iOS app shell"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "mcclient"
+# staticlib for iOS; rlib so the same code builds and is tested on desktop.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+mc-protocol.workspace = true
+mc-platform.workspace = true
+mc-client.workspace = true

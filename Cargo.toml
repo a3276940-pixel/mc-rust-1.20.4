@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/protocol",
+    "crates/platform",
+    "crates/client",
+    "crates/desktop",
+    "crates/ffi",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+rust-version = "1.80"
+
+[workspace.dependencies]
+mc-protocol = { path = "crates/protocol" }
+mc-platform = { path = "crates/platform" }
+mc-client = { path = "crates/client" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# Crypto and zlib are hot during chunk streaming; keep them fast in debug builds too.
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.mc-protocol]
+opt-level = 2

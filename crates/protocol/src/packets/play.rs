@@ -1,0 +1,585 @@
+//! Play state, protocol 765. Only what is needed to join and stay connected is decoded.
+
+use super::config::{AddResourcePack, RemoveResourcePack, ResourcePackResponse};
+use super::{empty_packet, packet_enum, scalar_packet, wrapper_packet, ClientInformation, Packet, PluginMessage};
+use crate::codec::{BlockPos, Reader, Result, Writer};
+use crate::nbt::{self, Nbt};
+
+// ---- Clientbound ----
+
+empty_packet!(BundleDelimiter, 0x00);
+scalar_packet!(ChunkBatchFinished(i32), 0x0C, varint);
+empty_packet!(ChunkBatchStart, 0x0D);
+wrapper_packet!(CPluginMessage(PluginMessage), 0x18);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Disconnect {
+    pub reason: Option<Nbt>,
+}
+
+impl Packet for Disconnect {
+    const ID: i32 = 0x1B;
+    fn encode(&self, w: &mut Writer) {
+        nbt::write_network(&mut w.buf, self.reason.as_ref());
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Disconnect { reason: nbt::read_network(r)? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnloadChunk {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Packet for UnloadChunk {
+    const ID: i32 = 0x1F;
+    // Encoded as a ChunkPos long read big-endian: z first, then x.
+    fn encode(&self, w: &mut Writer) {
+        w.i32(self.z).i32(self.x);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let z = r.i32()?;
+        let x = r.i32()?;
+        Ok(UnloadChunk { x, z })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameEvent {
+    pub event: u8,
+    pub value: f32,
+}
+
+impl GameEvent {
+    pub const CHANGE_GAME_MODE: u8 = 3;
+    pub const WAIT_FOR_CHUNKS: u8 = 13;
+}
+
+impl Packet for GameEvent {
+    const ID: i32 = 0x20;
+    fn encode(&self, w: &mut Writer) {
+        w.u8(self.event).f32(self.value);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(GameEvent { event: r.u8()?, value: r.f32()? })
+    }
+}
+
+scalar_packet!(CKeepAlive(i64), 0x24, i64);
+
+/// Chunk Data and Update Light. The body after the coordinates is kept raw; the world
+/// module parses it (step 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkData {
+    pub x: i32,
+    pub z: i32,
+    pub data: Vec<u8>,
+}
+
+impl Packet for ChunkData {
+    const ID: i32 = 0x25;
+    fn encode(&self, w: &mut Writer) {
+        w.i32(self.x).i32(self.z).bytes(&self.data);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(ChunkData { x: r.i32()?, z: r.i32()?, data: r.rest().to_vec() })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeathLocation {
+    pub dimension: String,
+    pub pos: BlockPos,
+}
+
+fn read_death(r: &mut Reader) -> Result<Option<DeathLocation>> {
+    r.option(|r| Ok(DeathLocation { dimension: r.identifier()?, pos: r.position_packed()? }))
+}
+
+fn write_death(w: &mut Writer, d: &Option<DeathLocation>) {
+    w.option(d.as_ref(), |w, d| {
+        w.string(&d.dimension).position_packed(d.pos);
+    });
+}
+
+/// Fields shared by Login (play) and Respawn ("CommonPlayerSpawnInfo").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnInfo {
+    pub dimension_type: String,
+    pub dimension_name: String,
+    pub hashed_seed: i64,
+    pub game_mode: u8,
+    pub previous_game_mode: i8,
+    pub is_debug: bool,
+    pub is_flat: bool,
+    pub death_location: Option<DeathLocation>,
+    pub portal_cooldown: i32,
+}
+
+impl SpawnInfo {
+    fn encode(&self, w: &mut Writer) {
+        w.string(&self.dimension_type)
+            .string(&self.dimension_name)
+            .i64(self.hashed_seed)
+            .u8(self.game_mode)
+            .i8(self.previous_game_mode)
+            .bool(self.is_debug)
+            .bool(self.is_flat);
+        write_death(w, &self.death_location);
+        w.varint(self.portal_cooldown);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SpawnInfo {
+            dimension_type: r.identifier()?,
+            dimension_name: r.identifier()?,
+            hashed_seed: r.i64()?,
+            game_mode: r.u8()?,
+            previous_game_mode: r.i8()?,
+            is_debug: r.bool()?,
+            is_flat: r.bool()?,
+            death_location: read_death(r)?,
+            portal_cooldown: r.varint()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    pub entity_id: i32,
+    pub hardcore: bool,
+    pub dimensions: Vec<String>,
+    pub max_players: i32,
+    pub view_distance: i32,
+    pub simulation_distance: i32,
+    pub reduced_debug_info: bool,
+    pub enable_respawn_screen: bool,
+    pub limited_crafting: bool,
+    pub spawn: SpawnInfo,
+}
+
+impl Packet for Login {
+    const ID: i32 = 0x29;
+    fn encode(&self, w: &mut Writer) {
+        w.i32(self.entity_id).bool(self.hardcore).varint(self.dimensions.len() as i32);
+        for d in &self.dimensions {
+            w.string(d);
+        }
+        w.varint(self.max_players)
+            .varint(self.view_distance)
+            .varint(self.simulation_distance)
+            .bool(self.reduced_debug_info)
+            .bool(self.enable_respawn_screen)
+            .bool(self.limited_crafting);
+        self.spawn.encode(w);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let entity_id = r.i32()?;
+        let hardcore = r.bool()?;
+        let n = r.len("dimensions", 4096)?;
+        let dimensions = (0..n).map(|_| r.identifier()).collect::<Result<_>>()?;
+        Ok(Login {
+            entity_id,
+            hardcore,
+            dimensions,
+            max_players: r.varint()?,
+            view_distance: r.varint()?,
+            simulation_distance: r.varint()?,
+            reduced_debug_info: r.bool()?,
+            enable_respawn_screen: r.bool()?,
+            limited_crafting: r.bool()?,
+            spawn: SpawnInfo::decode(r)?,
+        })
+    }
+}
+
+scalar_packet!(Ping(i32), 0x33, i32);
+
+/// Synchronize Player Position. Flags mark which fields are relative.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyncPosition {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flags: u8,
+    pub teleport_id: i32,
+}
+
+impl SyncPosition {
+    pub const REL_X: u8 = 0x01;
+    pub const REL_Y: u8 = 0x02;
+    pub const REL_Z: u8 = 0x04;
+    pub const REL_YAW: u8 = 0x08;
+    pub const REL_PITCH: u8 = 0x10;
+
+    /// Resolve against the current position/rotation.
+    pub fn apply(&self, pos: [f64; 3], rot: [f32; 2]) -> ([f64; 3], [f32; 2]) {
+        let rel = |bit: u8, cur: f64, v: f64| if self.flags & bit != 0 { cur + v } else { v };
+        let relf = |bit: u8, cur: f32, v: f32| if self.flags & bit != 0 { cur + v } else { v };
+        (
+            [rel(Self::REL_X, pos[0], self.x), rel(Self::REL_Y, pos[1], self.y), rel(Self::REL_Z, pos[2], self.z)],
+            [relf(Self::REL_YAW, rot[0], self.yaw), relf(Self::REL_PITCH, rot[1], self.pitch)],
+        )
+    }
+}
+
+impl Packet for SyncPosition {
+    const ID: i32 = 0x3E;
+    fn encode(&self, w: &mut Writer) {
+        w.f64(self.x).f64(self.y).f64(self.z).f32(self.yaw).f32(self.pitch).u8(self.flags).varint(self.teleport_id);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SyncPosition {
+            x: r.f64()?,
+            y: r.f64()?,
+            z: r.f64()?,
+            yaw: r.f32()?,
+            pitch: r.f32()?,
+            flags: r.u8()?,
+            teleport_id: r.varint()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CRemoveResourcePack(pub RemoveResourcePack);
+
+impl Packet for CRemoveResourcePack {
+    const ID: i32 = 0x43;
+    fn encode(&self, w: &mut Writer) {
+        self.0.encode(w)
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(CRemoveResourcePack(RemoveResourcePack::decode(r)?))
+    }
+}
+
+wrapper_packet!(CAddResourcePack(AddResourcePack), 0x44);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Respawn {
+    pub spawn: SpawnInfo,
+    /// Bit 0x01 keep attributes, 0x02 keep metadata.
+    pub data_kept: u8,
+}
+
+impl Packet for Respawn {
+    const ID: i32 = 0x45;
+    fn encode(&self, w: &mut Writer) {
+        self.spawn.encode(w);
+        w.u8(self.data_kept);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(Respawn { spawn: SpawnInfo::decode(r)?, data_kept: r.u8()? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCenterChunk {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl Packet for SetCenterChunk {
+    const ID: i32 = 0x52;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.x).varint(self.z);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetCenterChunk { x: r.varint()?, z: r.varint()? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetDefaultSpawn {
+    pub pos: BlockPos,
+    pub angle: f32,
+}
+
+impl Packet for SetDefaultSpawn {
+    const ID: i32 = 0x54;
+    fn encode(&self, w: &mut Writer) {
+        w.position_packed(self.pos).f32(self.angle);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetDefaultSpawn { pos: r.position_packed()?, angle: r.f32()? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetHealth {
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
+}
+
+impl Packet for SetHealth {
+    const ID: i32 = 0x5B;
+    fn encode(&self, w: &mut Writer) {
+        w.f32(self.health).varint(self.food).f32(self.saturation);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetHealth { health: r.f32()?, food: r.varint()?, saturation: r.f32()? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateTime {
+    pub world_age: i64,
+    pub time_of_day: i64,
+}
+
+impl Packet for UpdateTime {
+    const ID: i32 = 0x62;
+    fn encode(&self, w: &mut Writer) {
+        w.i64(self.world_age).i64(self.time_of_day);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(UpdateTime { world_age: r.i64()?, time_of_day: r.i64()? })
+    }
+}
+
+empty_packet!(StartConfiguration, 0x67);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemChat {
+    pub content: Option<Nbt>,
+    /// True = action bar.
+    pub overlay: bool,
+}
+
+impl Packet for SystemChat {
+    const ID: i32 = 0x69;
+    fn encode(&self, w: &mut Writer) {
+        nbt::write_network(&mut w.buf, self.content.as_ref());
+        w.bool(self.overlay);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SystemChat { content: nbt::read_network(r)?, overlay: r.bool()? })
+    }
+}
+
+packet_enum!(Clientbound {
+    BundleDelimiter(BundleDelimiter),
+    ChunkBatchFinished(ChunkBatchFinished),
+    ChunkBatchStart(ChunkBatchStart),
+    PluginMessage(CPluginMessage),
+    Disconnect(Disconnect),
+    UnloadChunk(UnloadChunk),
+    GameEvent(GameEvent),
+    KeepAlive(CKeepAlive),
+    ChunkData(ChunkData),
+    Login(Login),
+    Ping(Ping),
+    SyncPosition(SyncPosition),
+    RemoveResourcePack(CRemoveResourcePack),
+    AddResourcePack(CAddResourcePack),
+    Respawn(Respawn),
+    SetCenterChunk(SetCenterChunk),
+    SetDefaultSpawn(SetDefaultSpawn),
+    SetHealth(SetHealth),
+    UpdateTime(UpdateTime),
+    StartConfiguration(StartConfiguration),
+    SystemChat(SystemChat),
+});
+
+impl Clientbound {
+    /// Human-readable name for well-known play packet ids, for logging unknown packets.
+    pub fn name_of(id: i32) -> &'static str {
+        PLAY_CLIENTBOUND_NAMES.get(id as usize).copied().unwrap_or("?")
+    }
+}
+
+/// Names of all 1.20.4 clientbound play packets, indexed by id.
+pub const PLAY_CLIENTBOUND_NAMES: [&str; 0x75] = [
+    "bundle_delimiter", "spawn_entity", "spawn_experience_orb", "entity_animation", "award_statistics",
+    "acknowledge_block_change", "set_block_destroy_stage", "block_entity_data", "block_action", "block_update",
+    "boss_bar", "change_difficulty", "chunk_batch_finished", "chunk_batch_start", "chunk_biomes", "clear_titles",
+    "command_suggestions", "commands", "close_container", "set_container_content", "set_container_property",
+    "set_container_slot", "set_cooldown", "chat_suggestions", "plugin_message", "damage_event", "delete_message",
+    "disconnect", "disguised_chat", "entity_event", "explosion", "unload_chunk", "game_event", "open_horse_screen",
+    "hurt_animation", "initialize_world_border", "keep_alive", "chunk_data_and_light", "world_event", "particle",
+    "update_light", "login", "map_data", "merchant_offers", "update_entity_position",
+    "update_entity_position_and_rotation", "update_entity_rotation", "move_vehicle", "open_book", "open_screen",
+    "open_sign_editor", "ping", "ping_response", "place_ghost_recipe", "player_abilities", "player_chat",
+    "end_combat", "enter_combat", "combat_death", "player_info_remove", "player_info_update", "look_at",
+    "synchronize_player_position", "update_recipe_book", "remove_entities", "remove_entity_effect", "reset_score",
+    "remove_resource_pack", "add_resource_pack", "respawn", "set_head_rotation", "update_section_blocks",
+    "select_advancements_tab", "server_data", "set_action_bar_text", "set_border_center", "set_border_lerp_size",
+    "set_border_size", "set_border_warning_delay", "set_border_warning_distance", "set_camera", "set_held_item",
+    "set_center_chunk", "set_render_distance", "set_default_spawn_position", "display_objective",
+    "set_entity_metadata", "link_entities", "set_entity_velocity", "set_equipment", "set_experience", "set_health",
+    "update_objectives", "set_passengers", "update_teams", "update_score", "set_simulation_distance",
+    "set_subtitle_text", "update_time", "set_title_text", "set_title_animation_times", "entity_sound_effect",
+    "sound_effect", "start_configuration", "stop_sound", "system_chat", "set_tab_list_header_and_footer",
+    "tag_query_response", "pickup_item", "teleport_entity", "set_ticking_state", "step_tick", "update_advancements",
+    "update_attributes", "entity_effect", "update_recipes", "update_tags",
+];
+
+// ---- Serverbound ----
+
+scalar_packet!(ConfirmTeleport(i32), 0x00, varint);
+scalar_packet!(ChunkBatchReceived(f32), 0x07, f32);
+// Client Command action: 0 = perform respawn, 1 = request stats.
+scalar_packet!(ClientCommand(i32), 0x08, varint);
+wrapper_packet!(SClientInformation(ClientInformation), 0x09);
+empty_packet!(AcknowledgeConfiguration, 0x0B);
+wrapper_packet!(SPluginMessage(PluginMessage), 0x10);
+scalar_packet!(SKeepAlive(i64), 0x15, i64);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetPlayerPosition {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub on_ground: bool,
+}
+
+impl Packet for SetPlayerPosition {
+    const ID: i32 = 0x17;
+    fn encode(&self, w: &mut Writer) {
+        w.f64(self.x).f64(self.y).f64(self.z).bool(self.on_ground);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetPlayerPosition { x: r.f64()?, y: r.f64()?, z: r.f64()?, on_ground: r.bool()? })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetPlayerPositionRotation {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for SetPlayerPositionRotation {
+    const ID: i32 = 0x18;
+    fn encode(&self, w: &mut Writer) {
+        w.f64(self.x).f64(self.y).f64(self.z).f32(self.yaw).f32(self.pitch).bool(self.on_ground);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SetPlayerPositionRotation {
+            x: r.f64()?,
+            y: r.f64()?,
+            z: r.f64()?,
+            yaw: r.f32()?,
+            pitch: r.f32()?,
+            on_ground: r.bool()?,
+        })
+    }
+}
+
+scalar_packet!(SetPlayerOnGround(bool), 0x1A, bool);
+scalar_packet!(Pong(i32), 0x24, i32);
+wrapper_packet!(SResourcePackResponse(ResourcePackResponse), 0x28);
+
+packet_enum!(
+    /// Used by the in-process test server.
+    Serverbound {
+        ConfirmTeleport(ConfirmTeleport),
+        ChunkBatchReceived(ChunkBatchReceived),
+        ClientCommand(ClientCommand),
+        ClientInformation(SClientInformation),
+        AcknowledgeConfiguration(AcknowledgeConfiguration),
+        PluginMessage(SPluginMessage),
+        KeepAlive(SKeepAlive),
+        SetPlayerPosition(SetPlayerPosition),
+        SetPlayerPositionRotation(SetPlayerPositionRotation),
+        SetPlayerOnGround(SetPlayerOnGround),
+        Pong(Pong),
+        ResourcePackResponse(SResourcePackResponse),
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packets::round_trip;
+
+    fn spawn() -> SpawnInfo {
+        SpawnInfo {
+            dimension_type: "minecraft:overworld".into(),
+            dimension_name: "minecraft:overworld".into(),
+            hashed_seed: -42,
+            game_mode: 1,
+            previous_game_mode: -1,
+            is_debug: false,
+            is_flat: true,
+            death_location: Some(DeathLocation { dimension: "minecraft:the_nether".into(), pos: BlockPos { x: -5, y: 70, z: 9 } }),
+            portal_cooldown: 0,
+        }
+    }
+
+    #[test]
+    fn clientbound_round_trips() {
+        round_trip(BundleDelimiter);
+        round_trip(ChunkBatchFinished(81));
+        round_trip(ChunkBatchStart);
+        round_trip(CPluginMessage(PluginMessage::brand("vanilla")));
+        round_trip(Disconnect { reason: Some(Nbt::Compound(vec![("text".into(), Nbt::String("bye".into()))])) });
+        round_trip(UnloadChunk { x: -3, z: 7 });
+        round_trip(GameEvent { event: GameEvent::WAIT_FOR_CHUNKS, value: 0.0 });
+        round_trip(CKeepAlive(123));
+        round_trip(ChunkData { x: 1, z: -1, data: vec![10, 0, 0] });
+        round_trip(Login {
+            entity_id: 17,
+            hardcore: false,
+            dimensions: vec!["minecraft:overworld".into(), "minecraft:the_end".into()],
+            max_players: 20,
+            view_distance: 10,
+            simulation_distance: 10,
+            reduced_debug_info: false,
+            enable_respawn_screen: true,
+            limited_crafting: false,
+            spawn: spawn(),
+        });
+        round_trip(Ping(5));
+        round_trip(SyncPosition { x: 1.5, y: 64.0, z: -2.5, yaw: 90.0, pitch: 0.0, flags: 0x18, teleport_id: 1 });
+        round_trip(CRemoveResourcePack(RemoveResourcePack { uuid: None }));
+        round_trip(Respawn { spawn: SpawnInfo { death_location: None, ..spawn() }, data_kept: 3 });
+        round_trip(SetCenterChunk { x: -1, z: 2 });
+        round_trip(SetDefaultSpawn { pos: BlockPos { x: 0, y: 64, z: 0 }, angle: 0.0 });
+        round_trip(SetHealth { health: 20.0, food: 20, saturation: 5.0 });
+        round_trip(UpdateTime { world_age: 1, time_of_day: -6000 });
+        round_trip(StartConfiguration);
+        round_trip(SystemChat { content: Some(Nbt::String("hi".into())), overlay: false });
+    }
+
+    #[test]
+    fn serverbound_round_trips() {
+        round_trip(ConfirmTeleport(1));
+        round_trip(ChunkBatchReceived(9.5));
+        round_trip(ClientCommand(0));
+        round_trip(SClientInformation(ClientInformation::default()));
+        round_trip(AcknowledgeConfiguration);
+        round_trip(SKeepAlive(-9));
+        round_trip(SetPlayerPosition { x: 0.5, y: 65.0, z: 0.5, on_ground: true });
+        round_trip(SetPlayerPositionRotation { x: 0.5, y: 65.0, z: 0.5, yaw: 1.0, pitch: 2.0, on_ground: false });
+        round_trip(SetPlayerOnGround(true));
+        round_trip(Pong(5));
+    }
+
+    #[test]
+    fn relative_teleport() {
+        let p = SyncPosition { x: 1.0, y: 0.0, z: 5.0, yaw: 10.0, pitch: 0.0, flags: SyncPosition::REL_X | SyncPosition::REL_YAW, teleport_id: 0 };
+        let (pos, rot) = p.apply([10.0, 70.0, 3.0], [80.0, 15.0]);
+        assert_eq!(pos, [11.0, 0.0, 5.0]);
+        assert_eq!(rot, [90.0, 0.0]);
+    }
+
+    #[test]
+    fn names_table_matches_ids() {
+        assert_eq!(Clientbound::name_of(Login::ID), "login");
+        assert_eq!(Clientbound::name_of(SyncPosition::ID), "synchronize_player_position");
+        assert_eq!(Clientbound::name_of(StartConfiguration::ID), "start_configuration");
+        assert_eq!(Clientbound::name_of(SystemChat::ID), "system_chat");
+        assert_eq!(Clientbound::name_of(SetHealth::ID), "set_health");
+        assert_eq!(Clientbound::name_of(0x74), "update_tags");
+    }
+}

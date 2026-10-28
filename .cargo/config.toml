@@ -1,0 +1,7 @@
+# The `aes` crate only uses the ARMv8 AES instructions when built with `--cfg aes_armv8`.
+# Every arm64 Apple SoC (A7 and later) has them; without this, AES falls back to bitsliced software.
+[target.aarch64-apple-ios]
+rustflags = ["--cfg", "aes_armv8", "-C", "target-feature=+aes"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["--cfg", "aes_armv8"]

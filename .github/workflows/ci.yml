@@ -1,0 +1,47 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  ios:
+    name: iOS .ipa (unsigned)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Build .ipa
+        run: bash ios/build-ipa.sh
+      - name: Check binary
+        run: |
+          file build/ios/Payload/mcrs.app/mcrs
+          otool -l build/ios/Payload/mcrs.app/mcrs | grep -A4 LC_BUILD_VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcrs-ipa
+          path: build/ios/mcrs.ipa
+          if-no-files-found: error

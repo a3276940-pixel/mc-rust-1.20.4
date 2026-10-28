@@ -1,0 +1,16 @@
+[package]
+name = "mc-desktop"
+description = "Windows/Linux debug front-end (headless for step 1)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mcc"
+path = "src/main.rs"
+
+[dependencies]
+mc-protocol.workspace = true
+mc-platform.workspace = true
+mc-client.workspace = true

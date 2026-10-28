@@ -1,0 +1,9 @@
+[package]
+name = "mc-platform"
+description = "Platform abstraction traits (logging, HTTP, storage) implemented per OS"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
