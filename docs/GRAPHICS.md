@@ -23,6 +23,7 @@ with `javap`, not an imitation of how it looks.
 | Clouds | `LevelRenderer.renderClouds` (fancy): 12-block cells from `clouds.png` at y 192, shaded sides, drawn depth-first so only the nearest surface shows. | Screenshot. |
 | Fog inside fluids | `FogRenderer` for water (biome water fog colour faded over 5 s, the eyes adjusting over 30 s, closer in swamps), lava and powder snow; the Nether's thick fog; the moving water overlay on screen. | Underwater screenshots. |
 | Weather | `renderSnowAndRain`: sheets per column from the motion-blocking heightmap (checked against the server's for a whole chunk), rain or snow by `Biome.getTemperature` with height and frozen-ocean noise, vanilla's light boost for snow. | Rain screenshot; heightmap and noise tests. |
+| Lightning | `LightningBoltRenderer`: four nested additive glows of a jagged 128-block column and two branches from the bolt's seed, re-shaped each flash (`LightningBolt.tick`); within 64 blocks; each flash lights the sky colour and the lightmap (`skyFlashTime`). | Unit test on the bolt shape; screenshot during a storm. |
 | Vignette | `Gui.renderVignette`: edges darkened by how dark it is at the eyes, eased slowly. | Screenshot. |
 | Block entities | The `BlockEntityRenderer`s for chests (single, double, trapped, ender, the Christmas texture on 24–26 December), beds, signs and hanging signs (with their text: four lines cut to the sign width, the dye's darkened colour, glowing text lit fully with its outline within 16 blocks), shulker boxes, banners with their tinted pattern layers and wave, skulls and heads (dragon jaw, piglin ears), bells, decorated pots with sherds, conduit shells, lectern books and enchanting table books. Chest and shulker lids open on the server's block events (`ChestLidController`, eased with `1 - (1 - o)^3`); bells swing when rung; enchanting table books turn to and open for the nearest player within 3 blocks. Drawn within 64 blocks and in the frustum, lit from the lightmap at the block (double chests share the brighter half). | Unit tests on chest, bed, sign and banner placement against the blocks' shapes; screenshot of all of them on a test platform. |
 | First person | `GameRenderer.bobView` (the view sways with `walkDist` and `bob`); `ItemInHandRenderer`: the bare arm (`renderPlayerArm`, default skin by UUID) or the held item with its model's `firstperson_righthand` transform, flat items extruded like `ItemModelGenerator`; lowering and raising on item change and after attacks (`mainHandHeight` following the attack strength), the swing, the hand trailing the view (`xBob`/`yBob`); drawn after the world with depth cleared. | Unit tests on extrusion, the camera basis, attack speed and re-equip; screenshots of a block, a sword and the bare arm. |
@@ -50,7 +51,7 @@ the title screen alone measures 2.0 ms of it.
 
 ## Not done yet
 
-- Lightning flashes, rain splashes and sounds.
+- Rain splashes and all sounds.
 - End crystals, the ender dragon and other entities without a model here (items, minecarts,
   boats, projectiles) are not drawn.
 - Items drawn by code (chests, beds, banners, shields, heads) show a flat

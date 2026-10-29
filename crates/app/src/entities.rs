@@ -4,6 +4,7 @@
 
 use mc_mesh::entity::{self, EntityVertex, Pose};
 use mc_protocol::packets::play;
+use mc_world::noise::JavaRandom;
 use mc_world::World;
 use std::collections::HashMap;
 
@@ -30,6 +31,16 @@ pub struct Entity {
     walk_speed: f32,
     old_walk_speed: f32,
     age: u32,
+    /// Lightning bolts' flashing state.
+    bolt: Option<Bolt>,
+}
+
+/// `LightningBolt`: flashes a few times, each with a new shape.
+#[derive(Clone, Copy, Debug)]
+struct Bolt {
+    life: i32,
+    flashes: i32,
+    seed: i64,
 }
 
 fn angle(b: u8) -> f32 {
@@ -53,9 +64,22 @@ fn rot_lerp(t: f32, a: f32, b: f32) -> f32 {
     a + t * wrap(b - a)
 }
 
-#[derive(Default)]
 pub struct Entities {
     pub map: HashMap<i32, Entity>,
+    /// The level's random source (lightning shapes and flashes; not vanilla's sequence).
+    random: JavaRandom,
+}
+
+impl Default for Entities {
+    fn default() -> Entities {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as i64);
+        Entities {
+            map: HashMap::new(),
+            random: JavaRandom::new(seed),
+        }
+    }
 }
 
 impl Entities {
@@ -66,6 +90,15 @@ impl Entities {
     pub fn spawn(&mut self, s: &play::SpawnEntity) {
         let kind = mc_world::items::entity_type_name(s.kind).unwrap_or("unknown");
         let (yaw, pitch, head) = (angle(s.yaw), angle(s.pitch), angle(s.head_yaw));
+        // LightningBolt's constructor.
+        let bolt = (kind == "lightning_bolt").then(|| {
+            let seed = self.random.next_long();
+            Bolt {
+                life: 2,
+                flashes: self.random.next_int(3) + 1,
+                seed,
+            }
+        });
         self.map.insert(
             s.id,
             Entity {
@@ -90,6 +123,7 @@ impl Entities {
                 walk_speed: 0.0,
                 old_walk_speed: 0.0,
                 age: 0,
+                bolt,
             },
         );
     }
@@ -131,11 +165,24 @@ impl Entities {
         }
     }
 
-    /// One client tick for every entity.
-    pub fn tick(&mut self) {
+    /// One client tick for every entity. Returns true when a lightning bolt lights the sky
+    /// (`ClientLevel.setSkyFlashTime(2)`).
+    pub fn tick(&mut self) -> bool {
+        let mut flash = false;
         for e in self.map.values_mut() {
             e.tick();
+            // LightningBolt.tick on the client.
+            if let Some(b) = &mut e.bolt {
+                b.life -= 1;
+                if b.life < 0 && b.flashes > 0 && b.life < -self.random.next_int(10) {
+                    b.flashes -= 1;
+                    b.life = 1;
+                    b.seed = self.random.next_long();
+                }
+                flash |= b.life >= 0;
+            }
         }
+        flash
     }
 
     /// Triangles for every entity vanilla would draw this frame, through `out(texture,
@@ -159,6 +206,15 @@ impl Entities {
             let p: [f64; 3] =
                 std::array::from_fn(|a| e.old_pos[a] + (e.pos[a] - e.old_pos[a]) * partial as f64);
             let rel = [p[0] - camera[0], p[1] - camera[1], p[2] - camera[2]];
+            if let Some(b) = &e.bolt {
+                // LightningBolt.shouldRenderAtSqrDistance: 64 blocks; never frustum-culled.
+                if rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] < 64.0 * 64.0 {
+                    verts.clear();
+                    lightning(b.seed, rel.map(|c| c as f32), &mut verts);
+                    out("#lightning", true, &verts);
+                }
+                continue;
+            }
             let (w, h) = mc_world::items::entity_size(e.kind).unwrap_or((0.6, 1.8));
             // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's average side
             // (entity distance scaling 100%), measured from the feet.
@@ -381,6 +437,98 @@ fn shadow(
     }
 }
 
+/// `LightningBoltRenderer`: four nested glows of a jagged column 128 blocks tall plus two
+/// branches, from the bolt's seed, in (0.45, 0.45, 0.5) at alpha 0.3, drawn additively.
+fn lightning(seed: i64, base: [f32; 3], out: &mut Vec<EntityVertex>) {
+    let mut xs = [0.0f32; 8];
+    let mut zs = [0.0f32; 8];
+    let (mut fx, mut fz) = (0.0f32, 0.0f32);
+    let mut random = JavaRandom::new(seed);
+    for i in (0..8).rev() {
+        xs[i] = fx;
+        zs[i] = fz;
+        fx += (random.next_int(11) - 5) as f32;
+        fz += (random.next_int(11) - 5) as f32;
+    }
+    let color = [
+        (0.45f32 * 255.0) as u8,
+        (0.45f32 * 255.0) as u8,
+        (0.5f32 * 255.0) as u8,
+        (0.3f32 * 255.0) as u8,
+    ];
+    let v = |x: f32, y: f32, z: f32| EntityVertex {
+        pos: [base[0] + x, base[1] + y, base[2] + z],
+        uv: [0.5, 0.5],
+        color,
+    };
+    #[allow(clippy::too_many_arguments)]
+    let quad = |out: &mut Vec<EntityVertex>,
+                x1: f32,
+                z1: f32,
+                y: i32,
+                x2: f32,
+                z2: f32,
+                w1: f32,
+                w2: f32,
+                s: [bool; 4]| {
+        let sign = |b: bool, w: f32| if b { w } else { -w };
+        let q = [
+            v(x1 + sign(s[0], w2), (y * 16) as f32, z1 + sign(s[1], w2)),
+            v(
+                x2 + sign(s[0], w1),
+                ((y + 1) * 16) as f32,
+                z2 + sign(s[1], w1),
+            ),
+            v(
+                x2 + sign(s[2], w1),
+                ((y + 1) * 16) as f32,
+                z2 + sign(s[3], w1),
+            ),
+            v(x1 + sign(s[2], w2), (y * 16) as f32, z1 + sign(s[3], w2)),
+        ];
+        out.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+    };
+    for j in 0..4 {
+        let mut random1 = JavaRandom::new(seed);
+        for k in 0..3 {
+            let mut l = 7;
+            let mut i1 = 0;
+            if k > 0 {
+                l = 7 - k;
+                i1 = l - 2;
+            }
+            let mut f2 = xs[l as usize] - fx;
+            let mut f3 = zs[l as usize] - fz;
+            for j1 in (i1..=l).rev() {
+                let (f4, f5) = (f2, f3);
+                if k == 0 {
+                    f2 += (random1.next_int(11) - 5) as f32;
+                    f3 += (random1.next_int(11) - 5) as f32;
+                } else {
+                    f2 += (random1.next_int(31) - 15) as f32;
+                    f3 += (random1.next_int(31) - 15) as f32;
+                }
+                let mut f10 = 0.1 + j as f32 * 0.2;
+                if k == 0 {
+                    f10 *= j1 as f32 * 0.1 + 1.0;
+                }
+                let mut f11 = 0.1 + j as f32 * 0.2;
+                if k == 0 {
+                    f11 *= (j1 as f32 - 1.0) * 0.1 + 1.0;
+                }
+                for s in [
+                    [false, false, true, false],
+                    [true, false, true, true],
+                    [true, true, false, true],
+                    [false, true, false, false],
+                ] {
+                    quad(out, f2, f3, j1, f4, f5, f10, f11, s);
+                }
+            }
+        }
+    }
+}
+
 /// Eye height: vanilla's overrides for common types, else `EntityDimensions.height * 0.85`.
 fn eye_height(kind: &str) -> f32 {
     match kind {
@@ -475,4 +623,25 @@ pub fn aabb_visible(planes: &[[f32; 4]; 5], lo: [f32; 3], hi: [f32; 3]) -> bool 
         let c: [f32; 3] = std::array::from_fn(|a| if p[a] >= 0.0 { hi[a] } else { lo[a] });
         p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] >= 0.0
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lightning_has_vanilla_shape() {
+        let mut v = Vec::new();
+        lightning(1234, [0.0; 3], &mut v);
+        // 4 glows x (8 trunk + 3 + 3 branch segments) x 4 sides, two triangles each.
+        assert_eq!(v.len(), 4 * 14 * 4 * 6);
+        let top = v.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+        let bottom = v.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
+        assert_eq!((bottom, top), (0.0, 128.0));
+        // The trunk ends at the bolt's position at the bottom.
+        let base: Vec<_> = v.iter().filter(|v| v.pos[1] == 0.0).collect();
+        assert!(base
+            .iter()
+            .all(|v| v.pos[0].abs() < 1.5 && v.pos[2].abs() < 1.5));
+    }
 }

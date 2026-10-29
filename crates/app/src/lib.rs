@@ -722,7 +722,13 @@ impl App {
                         g.env.rain_level(1.0),
                         g.env.thunder_level(1.0),
                     );
-                    frame.lightmap = Some(env::lightmap(&dim, darken, g.env.flicker, 0.5));
+                    frame.lightmap = Some(env::lightmap(
+                        &dim,
+                        darken,
+                        g.env.flicker,
+                        0.5,
+                        g.env.sky_flash > 0,
+                    ));
                     let (rain, snow) = weather::build(
                         &g.world,
                         &g.registry,
@@ -758,6 +764,7 @@ impl App {
                                 tod,
                                 rain,
                                 g.env.thunder_level(partial),
+                                g.env.flash(partial),
                             ),
                             sunrise: env::sunrise_color(tod),
                             time_of_day: tod,
@@ -878,6 +885,7 @@ impl App {
             for (i, (path, translucent, vertices)) in
                 meshes.into_iter().chain(hand_meshes).enumerate()
             {
+                let additive = path == "#lightning";
                 let id = match self.entity_textures.get(&path) {
                     Some(id) => *id,
                     None => {
@@ -887,6 +895,10 @@ impl App {
                             .and_then(|n| n.parse::<usize>().ok())
                             .and_then(|n| self.gfx.font.pages.get(n));
                         let id = match font_page {
+                            // Lightning is untextured: one white texel.
+                            _ if path == "#lightning" => {
+                                renderer.upload_entity_texture(1, 1, &[255; 4])
+                            }
                             Some(img) => {
                                 renderer.upload_entity_texture(img.width, img.height, &img.rgba)
                             }
@@ -903,6 +915,7 @@ impl App {
                         texture,
                         vertices,
                         translucent,
+                        additive,
                     };
                     if i < hand_from {
                         frame.entities.push(batch);
@@ -1445,7 +1458,7 @@ impl App {
                     self.platform.log(Level::Warn, &format!("send failed: {e}"));
                 }
             }
-            g.entities.tick();
+            let flashed = g.entities.tick();
             let players: Vec<[f64; 3]> = std::iter::once(p.pos)
                 .chain(
                     g.entities
@@ -1462,6 +1475,9 @@ impl App {
                 .and_then(Option::as_ref);
             g.hand.tick(held, p.yaw, p.pitch, g.attack_speed);
             g.env.tick();
+            if flashed {
+                g.env.sky_flash = 2;
+            }
             g.pending_ticks += 1;
             let out = p.tick(&input, &g.world);
             // LocalPlayer.aiStep: eyes adjust to water, ten times faster in spectator mode, and

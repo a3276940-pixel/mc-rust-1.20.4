@@ -26,6 +26,8 @@ pub struct Env {
     pub vignette: f32,
     /// `LocalPlayer.waterVisionTime`: how long the eyes have been under water (0..=600).
     pub water_vision_time: i32,
+    /// `ClientLevel.skyFlashTime`: set to 2 while a lightning bolt flashes.
+    pub sky_flash: i32,
     /// FogRenderer's water fog fade: (target colour, previous colour, when it changed).
     water_fog: std::cell::Cell<Option<(u32, u32, std::time::Instant)>>,
     random: u64,
@@ -44,6 +46,7 @@ impl Default for Env {
             flicker: 0.0,
             ticks: 0,
             water_vision_time: 0,
+            sky_flash: 0,
             vignette: 0.0,
             water_fog: std::cell::Cell::new(None),
             random: 0x2545F4914F6CDD1D,
@@ -81,6 +84,10 @@ impl Env {
 
     /// One client tick: `ClientLevel.tickTime` and the light flicker (`LightTexture.tick`).
     pub fn tick(&mut self) {
+        // ClientLevel.tick.
+        if self.sky_flash > 0 {
+            self.sky_flash -= 1;
+        }
         self.ticks += 1;
         self.game_time += 1;
         if self.daylight_cycle {
@@ -89,6 +96,15 @@ impl Env {
         let r = |e: &mut Env| e.next_random();
         let d = (r(self) - r(self)) * r(self) * r(self) * 0.1;
         self.flicker = ((self.flicker as f64 + d) as f32) * 0.9;
+    }
+
+    /// How much a lightning flash lightens the sky this frame (`getSkyColor`), 0..0.45.
+    pub fn flash(&self, partial: f32) -> f32 {
+        if self.sky_flash > 0 {
+            (self.sky_flash as f32 - partial).min(1.0) * 0.45
+        } else {
+            0.0
+        }
     }
 
     /// `Math.random()` stand-in (only the flicker uses it; any uniform source will do).
@@ -221,9 +237,16 @@ fn clamp3(c: [f32; 3]) -> [f32; 3] {
 
 /// `LightTexture.updateLightTexture`: 16x16 RGBA, block light along x and sky light along y.
 /// `gamma` is the Brightness option (vanilla's default 0.5).
-pub fn lightmap(dim: &DimensionRender, sky_darken: f32, flicker: f32, gamma: f32) -> Vec<u8> {
+pub fn lightmap(
+    dim: &DimensionRender,
+    sky_darken: f32,
+    flicker: f32,
+    gamma: f32,
+    flash: bool,
+) -> Vec<u8> {
     let force_bright = dim.effects == "minecraft:the_end";
-    let sky_factor = sky_darken * 0.95 + 0.05;
+    // A lightning flash lights the sky fully.
+    let sky_factor = if flash { 1.0 } else { sky_darken * 0.95 + 0.05 };
     let sky_color = lerp3([sky_darken, sky_darken, 1.0], [1.0; 3], 0.35);
     let red_flicker = flicker + 1.5;
     let mut out = vec![0u8; 16 * 16 * 4];
@@ -330,6 +353,7 @@ pub fn sky_color(
     tod: f32,
     rain: f32,
     thunder: f32,
+    flash: f32,
 ) -> [f32; 3] {
     let p = [
         (camera[0] - 2.0) * 0.25,
@@ -350,6 +374,13 @@ pub fn sky_color(
         let l = (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) * 0.2;
         let m = 1.0 - thunder * 0.75;
         c = c.map(|v| v * m + l * (1.0 - m));
+    }
+    if flash > 0.0 {
+        c = [
+            c[0] * (1.0 - flash) + 0.8 * flash,
+            c[1] * (1.0 - flash) + 0.8 * flash,
+            c[2] * (1.0 - flash) + flash,
+        ];
     }
     c
 }
@@ -380,7 +411,15 @@ fn air_fog_color(
     let thunder = env.thunder_level(partial);
     let mut u = 0.25 + 0.75 * f.render_distance as f32 / 32.0;
     u = 1.0 - (u as f64).powf(0.25) as f32;
-    let sky = sky_color(world, registry, f.camera, tod, rain, thunder);
+    let sky = sky_color(
+        world,
+        registry,
+        f.camera,
+        tod,
+        rain,
+        thunder,
+        env.flash(partial),
+    );
     let y = (mth::cos(tod * TAU) * 2.0 + 0.5).clamp(0.0, 1.0);
     let p = [
         (f.camera[0] - 2.0) * 0.25,
@@ -643,7 +682,7 @@ mod tests {
     #[test]
     fn noon_lightmap_corners() {
         let dim = DimensionRender::default();
-        let l = lightmap(&dim, 1.0, 0.0, 0.5);
+        let l = lightmap(&dim, 1.0, 0.0, 0.5, false);
         let px = |sky: usize, block: usize| &l[(sky * 16 + block) * 4..(sky * 16 + block) * 4 + 3];
         // Full sky light is near white (vanilla pulls every texel 4% towards grey, twice);
         // darkness is a dim grey (ambient 0, gamma 0.5).

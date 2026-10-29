@@ -65,6 +65,8 @@ pub struct EntityBatch {
     pub vertices: Vec<u8>,
     /// Alpha-blended without depth writes, drawn after the opaque batches in order.
     pub translucent: bool,
+    /// Added to what is behind (`RenderType.lightning`), drawn last, writing depth.
+    pub additive: bool,
 }
 
 const ENTITY_SHADER: &str = r#"
@@ -338,6 +340,7 @@ pub(crate) struct WorldRenderer {
     line_count: u32,
     entity_pipeline: wgpu::RenderPipeline,
     entity_blend_pipeline: wgpu::RenderPipeline,
+    entity_add_pipeline: wgpu::RenderPipeline,
     entity_tex_layout: wgpu::BindGroupLayout,
     entity_sampler: wgpu::Sampler,
     entity_textures: Vec<wgpu::BindGroup>,
@@ -349,15 +352,15 @@ pub(crate) struct WorldRenderer {
     /// Vertex counts of rain and snow this frame.
     weather_counts: [u32; 2],
     /// (texture, first vertex, vertex count) for this frame.
-    /// (texture, first vertex, count, blended), opaque batches first.
-    entity_draws: Vec<(u32, u32, u32, bool)>,
+    /// (texture, first vertex, count, blend mode), opaque batches first.
+    entity_draws: Vec<(u32, u32, u32, u8)>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     /// The first-person hand: its own projection (no fog), vertices and draws.
     hand_uniform: wgpu::Buffer,
     hand_bind_group: wgpu::BindGroup,
     hand_buf: wgpu::Buffer,
-    hand_draws: Vec<(u32, u32, u32, bool)>,
+    hand_draws: Vec<(u32, u32, u32, u8)>,
     offsets_layout: wgpu::BindGroupLayout,
     offsets: wgpu::Buffer,
     offsets_group: wgpu::BindGroup,
@@ -1012,6 +1015,45 @@ impl WorldRenderer {
             multiview: None,
             cache: None,
         });
+        // LIGHTNING_TRANSPARENCY: blendFunc(SRC_ALPHA, ONE), writing depth.
+        let entity_add_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("entities additive"),
+            layout: Some(&entity_layout),
+            vertex: wgpu::VertexState {
+                module: &entity_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 24,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4],
+                }],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &entity_module,
+                entry_point: Some("fs_blend"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::OVER,
+                    }), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview: None,
+            cache: None,
+        });
         // Weather: blended, depth-tested but not written, both sides (renderSnowAndRain).
         let weather_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("weather"),
@@ -1074,6 +1116,7 @@ impl WorldRenderer {
             line_count: 0,
             entity_pipeline,
             entity_blend_pipeline,
+            entity_add_pipeline,
             entity_tex_layout,
             entity_sampler: nearest_sampler(device, wgpu::AddressMode::ClampToEdge),
             entity_textures: Vec::new(),
@@ -1592,15 +1635,24 @@ impl WorldRenderer {
         }
         pass.set_bind_group(0, &self.hand_bind_group, &[]);
         pass.set_vertex_buffer(0, self.hand_buf.slice(..));
-        let mut blended = None;
-        for &(tex, first, n, translucent) in &self.hand_draws {
-            if blended != Some(translucent) {
-                pass.set_pipeline(if translucent {
-                    &self.entity_blend_pipeline
-                } else {
-                    &self.entity_pipeline
+        self.draw_entity_list(pass, &self.hand_draws);
+    }
+
+    /// Entity draws in order, switching pipelines by blend mode (0 opaque, 1 alpha, 2 added).
+    fn draw_entity_list<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        draws: &[(u32, u32, u32, u8)],
+    ) {
+        let mut current = None;
+        for &(tex, first, n, mode) in draws {
+            if current != Some(mode) {
+                pass.set_pipeline(match mode {
+                    0 => &self.entity_pipeline,
+                    1 => &self.entity_blend_pipeline,
+                    _ => &self.entity_add_pipeline,
                 });
-                blended = Some(translucent);
+                current = Some(mode);
             }
             pass.set_bind_group(1, &self.entity_textures[tex as usize], &[]);
             pass.draw(first..first + n, 0..1);
@@ -1619,19 +1671,7 @@ impl WorldRenderer {
             // The block outline goes after the opaque layers and before translucent, like vanilla.
             if layer == 2 && !self.entity_draws.is_empty() {
                 pass.set_vertex_buffer(0, self.entity_buf.slice(..));
-                let mut blended = None;
-                for &(tex, first, n, translucent) in &self.entity_draws {
-                    if blended != Some(translucent) {
-                        pass.set_pipeline(if translucent {
-                            &self.entity_blend_pipeline
-                        } else {
-                            &self.entity_pipeline
-                        });
-                        blended = Some(translucent);
-                    }
-                    pass.set_bind_group(1, &self.entity_textures[tex as usize], &[]);
-                    pass.draw(first..first + n, 0..1);
-                }
+                self.draw_entity_list(pass, &self.entity_draws);
             }
             if layer == 2 && self.line_count > 0 {
                 pass.set_pipeline(&self.line_pipeline);
@@ -1778,14 +1818,15 @@ fn aabb_visible(planes: &[[f32; 4]; 5], lo: [f32; 3], hi: [f32; 3]) -> bool {
 }
 
 /// Upload entity batches into one vertex buffer (grown as needed), opaque batches first, and
-/// list their draws as (texture, first vertex, count, blended).
+/// list their draws as (texture, first vertex, count, blend mode): opaque, then blended in
+/// order, then additive.
 fn upload_entities(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     batches: &[EntityBatch],
     textures: usize,
     buf: &mut wgpu::Buffer,
-    draws: &mut Vec<(u32, u32, u32, bool)>,
+    draws: &mut Vec<(u32, u32, u32, u8)>,
 ) {
     draws.clear();
     let total: usize = batches.iter().map(|b| b.vertices.len()).sum();
@@ -1798,18 +1839,24 @@ fn upload_entities(
         });
     }
     let mut at = 0u64;
-    for translucent in [false, true] {
-        for b in batches.iter().filter(|b| {
-            b.translucent == translucent
-                && !b.vertices.is_empty()
-                && (b.texture as usize) < textures
-        }) {
+    let mode = |b: &EntityBatch| {
+        if b.additive {
+            2
+        } else {
+            b.translucent as u8
+        }
+    };
+    for m in 0..3u8 {
+        for b in batches
+            .iter()
+            .filter(|b| mode(b) == m && !b.vertices.is_empty() && (b.texture as usize) < textures)
+        {
             queue.write_buffer(buf, at, &b.vertices);
             draws.push((
                 b.texture,
                 (at / 24) as u32,
                 (b.vertices.len() / 24) as u32,
-                translucent,
+                m,
             ));
             at += b.vertices.len() as u64;
         }
