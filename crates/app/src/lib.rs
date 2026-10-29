@@ -3,6 +3,7 @@
 //! Platform front-ends feed `Input`s and call `frame`; they never see screens or sessions.
 
 mod entities;
+mod env;
 pub mod gfx;
 mod interact;
 mod screens;
@@ -138,9 +139,22 @@ pub(crate) struct Game {
     selected_sent: u8,
     pub health: f32,
     pub entities: entities::Entities,
+    /// Time of day and weather.
+    pub env: env::Env,
+    /// Client ticks run since the last frame (to step texture animations).
+    pending_ticks: u32,
 }
 
 impl Game {
+    /// Light and sky facts of the current dimension type (overworld if unknown).
+    pub fn dimension_render(&self) -> mc_world::DimensionRender {
+        self.registry
+            .dimension_render
+            .get(&self.dimension_type)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn pos(&self) -> Option<[f64; 3]> {
         self.player.as_ref().map(|p| p.pos)
     }
@@ -289,6 +303,16 @@ impl App {
         let lang = Arc::new(assets.lang()?);
         let has_panorama = load_panorama(&assets, renderer);
         let view = WorldView::new(&assets, renderer, &*platform);
+        let tex = |n: &str| assets.texture(&format!("environment/{n}"));
+        if let (Some(sun), Some(moon), Some(clouds)) =
+            (tex("sun"), tex("moon_phases"), tex("clouds"))
+        {
+            renderer.init_sky(
+                (sun.width, sun.height, &sun.rgba),
+                (moon.width, moon.height, &moon.rgba),
+                (clouds.width, clouds.height, &clouds.rgba),
+            );
+        }
         let splashes = assets.splashes();
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -606,6 +630,13 @@ impl App {
         self.world_stats = renderer.world_stats();
         self.poll_pings(renderer);
         self.poll_game(renderer);
+        if let Some(g) = &mut self.game {
+            // At most a few animation steps per frame, like a client that skips ticks.
+            for _ in 0..g.pending_ticks.min(4) {
+                self.view.tick_animations(renderer);
+            }
+            g.pending_ticks = 0;
+        }
         self.touch.set_layout(self.gui_w, self.gui_h);
         self.tick_game(dt);
         self.prepare_icons(renderer);
@@ -626,17 +657,61 @@ impl App {
                         lerp(p.old_pos[1], p.pos[1]) + eye_h as f64,
                         lerp(p.old_pos[2], p.pos[2]),
                     ];
-                    let sky = self.sky_color(g);
-                    let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
-                    d.clear = [c(16), c(8), c(0)];
+                    let dim = g.dimension_render();
+                    let partial = k as f32;
+                    let (ys, yc) = p.yaw.to_radians().sin_cos();
+                    let (ps, pc) = p.pitch.to_radians().sin_cos();
+                    let fog_in = env::FogInput {
+                        camera: eye,
+                        look: [-ys * pc, -ps, yc * pc],
+                        render_distance: self.render_distance,
+                        min_y: g.world.shape.min_y,
+                        flat: false,
+                    };
+                    let fog = env::fog_color(&g.world, &g.registry, &dim, &g.env, partial, &fog_in);
+                    d.clear = fog;
                     let mut frame = view::world_frame(
                         eye,
                         p.yaw,
                         p.pitch,
                         w as f32 / h.max(1) as f32,
                         self.render_distance,
-                        sky,
+                        fog,
                     );
+                    // LightTexture uses the sky darkening at partial tick 1.
+                    let darken = env::sky_darken(
+                        g.env.time_of_day(&dim),
+                        g.env.rain_level(1.0),
+                        g.env.thunder_level(1.0),
+                    );
+                    frame.lightmap = Some(env::lightmap(&dim, darken, g.env.flicker, 0.5));
+                    if dim.effects == "minecraft:overworld" {
+                        let tod = g.env.time_of_day(&dim);
+                        let rain = g.env.rain_level(partial);
+                        frame.sky = Some(mc_render::SkyFrame {
+                            sky_color: env::sky_color(
+                                &g.world,
+                                &g.registry,
+                                eye,
+                                tod,
+                                rain,
+                                g.env.thunder_level(partial),
+                            ),
+                            sunrise: env::sunrise_color(tod),
+                            time_of_day: tod,
+                            moon_phase: g.env.moon_phase(&dim) as u32,
+                            star_brightness: env::star_brightness(tod),
+                            rain,
+                            // ClientLevelData.getHorizonHeight: 63 outside superflat worlds.
+                            below_horizon: eye[1] < 63.0,
+                        });
+                        frame.clouds = Some(mc_render::CloudFrame {
+                            camera: eye,
+                            ticks: g.env.ticks as f32 + partial,
+                            height: 192.0,
+                            color: env::cloud_color(tod, rain, g.env.thunder_level(partial)),
+                        });
+                    }
                     if matches!(self.screen, Screen::Game) {
                         // GameRenderer.pick: from the interpolated eye (entity eye height, not the camera's).
                         let at = [
@@ -657,6 +732,7 @@ impl App {
                     let mut meshes: Vec<(String, Vec<u8>)> = Vec::new();
                     g.entities.draw(
                         &g.world,
+                        frame.lightmap.as_deref().unwrap_or(&[]),
                         eye,
                         k as f32,
                         self.render_distance as f64 * 16.0,
@@ -805,6 +881,8 @@ impl App {
             selected_sent: 0,
             health: 20.0,
             entities: entities::Entities::default(),
+            env: env::Env::default(),
+            pending_ticks: 0,
         });
         self.screen = Screen::Connecting {
             status: self.tr("connect.connecting"),
@@ -868,7 +946,9 @@ impl App {
                     dimension_type,
                     view_distance,
                     game_mode,
+                    hashed_seed,
                 } => {
+                    self.view.set_seed(hashed_seed);
                     g.joined = true;
                     g.entity_id = entity_id;
                     g.game_mode = game_mode;
@@ -877,6 +957,9 @@ impl App {
                     g.entities.clear();
                     g.dimension = dimension;
                     g.dimension_type = dimension_type.clone();
+                    g.env = env::Env::default();
+                    self.view
+                        .set_dimension(g.dimension_render().effects == "minecraft:the_nether");
                     self.view.reset(renderer);
                     g.world = World::new(
                         g.registry
@@ -892,10 +975,14 @@ impl App {
                     dimension,
                     dimension_type,
                     game_mode,
+                    hashed_seed,
                 } => {
+                    self.view.set_seed(hashed_seed);
                     g.dimension = dimension;
                     g.game_mode = game_mode;
                     g.dimension_type = dimension_type.clone();
+                    self.view
+                        .set_dimension(g.dimension_render().effects == "minecraft:the_nether");
                     // A new LocalPlayer, as vanilla creates on respawn; the server positions it.
                     g.player = None;
                     g.interact.reset();
@@ -929,6 +1016,11 @@ impl App {
                     let _ = g.session.send(&play::ConfirmTeleport(t.teleport_id));
                     g.send_outgoing(reply);
                 }
+                Event::Time {
+                    game_time,
+                    day_time,
+                } => g.env.set_time(game_time, day_time),
+                Event::Weather { event, value } => g.env.game_event(event, value),
                 Event::GameMode(m) => {
                     g.game_mode = m;
                     g.configure_player();
@@ -1182,6 +1274,8 @@ impl App {
                 }
             }
             g.entities.tick();
+            g.env.tick();
+            g.pending_ticks += 1;
             let out = p.tick(&input, &g.world);
             let eye = p.eye_height();
             g.eye.1 = g.eye.0;
@@ -1190,21 +1284,6 @@ impl App {
                 g.send_outgoing(o);
             }
         }
-    }
-
-    /// The sky colour of the biome the player stands in (plains blue if unknown).
-    fn sky_color(&self, g: &Game) -> u32 {
-        let Some(p) = g.pos() else { return 0x78A7FF };
-        let (x, y, z) = (
-            p[0].floor() as i32,
-            p[1].floor() as i32,
-            p[2].floor() as i32,
-        );
-        g.world
-            .chunk(x >> 4, z >> 4)
-            .map(|c| c.biome((x & 15) as usize, y, (z & 15) as usize))
-            .and_then(|b| g.registry.biome_climate.get(b as usize))
-            .map_or(0x78A7FF, |c| c.sky_color)
     }
 }
 

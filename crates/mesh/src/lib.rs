@@ -6,13 +6,14 @@ pub mod entity;
 pub mod items;
 pub mod mesher;
 pub mod models;
+mod render_layers;
 
 use atlas::{Atlas, Layer};
 use mc_assets::{Assets, Image};
 use mc_world::registry::{self, BlockState};
 use mc_world::{BiomeClimate, Neighborhood};
-use mesher::{BiomeColors, SectionMesh};
-use models::{BakedState, Baker, Dir, Tint};
+use mesher::{MeshEnv, SectionMesh};
+use models::{BakedState, Baker, Tint};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,13 +23,14 @@ pub use mesher::{FaceQuad, QuadVertex};
 /// Everything needed to mesh any block state.
 pub struct BlockModels {
     pub states: Vec<BakedState>,
-    /// Per state, bit per `Dir` the state fully covers with an opaque face (neighbours facing
-    /// it are culled).
-    pub occludes: Vec<u8>,
+    /// Chunk render layer per state (`ItemBlockRenderTypes`).
+    pub layers: Vec<Layer>,
     pub tints: Vec<Tint>,
     pub atlas: Atlas,
-    pub water_sprite: u16,
-    pub lava_sprite: u16,
+    /// Still and flowing sprites.
+    pub water_sprites: [u16; 2],
+    pub lava_sprites: [u16; 2],
+    pub water_overlay: u16,
     pub grass_colormap: Option<Image>,
     pub foliage_colormap: Option<Image>,
     pub stats: LoadStats,
@@ -44,48 +46,32 @@ pub struct LoadStats {
     pub load_time: Duration,
 }
 
-fn covers_face(q: &models::BakedQuad, d: Dir) -> bool {
-    let a = match d {
-        Dir::West | Dir::East => 0,
-        Dir::Down | Dir::Up => 1,
-        _ => 2,
-    };
-    let plane = if matches!(d, Dir::Up | Dir::South | Dir::East) {
-        1.0
-    } else {
-        0.0
-    };
-    if q.pos.iter().any(|p| (p[a] - plane).abs() > 1e-4) {
-        return false;
-    }
-    (0..3).filter(|&ax| ax != a).all(|ax| {
-        let (lo, hi) = q.pos.iter().fold((f32::MAX, f32::MIN), |(l, h), p| {
-            (l.min(p[ax]), h.max(p[ax]))
-        });
-        lo < 1e-4 && hi > 1.0 - 1e-4
-    })
-}
-
 impl BlockModels {
     pub fn load(assets: &Assets) -> BlockModels {
         let t = Instant::now();
         let mut baker = Baker::new(assets);
         let states = baker.bake_all();
-        let water_sprite = baker.sprite("block/water_still");
-        let lava_sprite = baker.sprite("block/lava_still");
+        let water_sprites = [
+            baker.sprite("block/water_still"),
+            baker.sprite("block/water_flow"),
+        ];
+        let lava_sprites = [
+            baker.sprite("block/lava_still"),
+            baker.sprite("block/lava_flow"),
+        ];
+        let water_overlay = baker.sprite("block/water_overlay");
         let atlas = Atlas::build(assets, &baker.sprites);
-        let occludes = states
-            .iter()
-            .map(|s| {
-                let mut mask = 0u8;
-                for q in &s.quads {
-                    if let Some(c) = q.cull {
-                        if atlas.layers[q.sprite as usize] == Layer::Solid && covers_face(q, c) {
-                            mask |= c.bit();
-                        }
-                    }
-                }
-                mask
+        assert!(
+            atlas.sprites.iter().all(|r| r.cell < 4096),
+            "atlas cell index must fit 12 bits"
+        );
+        let layers = (0..registry::state_count())
+            .map(|i| {
+                let name = BlockState(i as u16).name();
+                render_layers::RENDER_LAYERS
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map_or(Layer::Solid, |(_, l)| *l)
             })
             .collect();
         let tints = (0..registry::state_count())
@@ -93,7 +79,7 @@ impl BlockModels {
             .collect();
         let stats = LoadStats {
             states: states.len(),
-            quads: states.iter().map(|s| s.quads.len()).sum(),
+            quads: states.iter().map(|s| s.first_quads().count()).sum(),
             sprites: baker.sprites.len(),
             missing_models: baker.missing_models,
             missing_textures: atlas.missing.len(),
@@ -101,32 +87,36 @@ impl BlockModels {
         };
         BlockModels {
             states,
-            occludes,
+            layers,
             tints,
             atlas,
-            water_sprite,
-            lava_sprite,
+            water_sprites,
+            lava_sprites,
+            water_overlay,
             grass_colormap: assets.texture("colormap/grass"),
             foliage_colormap: assets.texture("colormap/foliage"),
             stats,
         }
     }
 
+    /// `GrassColor.get` / `FoliageColor.get`: the colormap pixel for a climate, or magenta
+    /// (vanilla's out-of-range colour).
     fn colormap(map: &Option<Image>, temperature: f32, downfall: f32, fallback: u32) -> u32 {
         let Some(m) = map else { return fallback };
-        let t = temperature.clamp(0.0, 1.0);
-        let d = downfall.clamp(0.0, 1.0) * t;
+        let t = (temperature as f64).clamp(0.0, 1.0);
+        let d = (downfall as f64).clamp(0.0, 1.0) * t;
         let x = ((1.0 - t) * 255.0) as u32;
         let y = ((1.0 - d) * 255.0) as u32;
         if x >= m.width || y >= m.height {
-            return fallback;
+            return 0xFF00FF;
         }
         let p = m.pixel(x, y);
         (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32
     }
 
-    /// Grass, foliage and water colour per biome (vanilla `BiomeColors`, without blending).
-    pub fn biome_colors(&self, climate: &[BiomeClimate]) -> BiomeColors {
+    /// Grass, foliage and water colour per biome (`Biome.getGrassColor` etc.; the swamp's
+    /// grass noise is approximated by its common colour).
+    pub fn biome_colors(&self, climate: &[BiomeClimate]) -> Vec<[u32; 3]> {
         climate
             .iter()
             .map(|c| {
@@ -147,11 +137,11 @@ impl BlockModels {
     }
 }
 
-/// A meshing request: section key, its neighbourhood, and the biome colours to use.
+/// A meshing request: section key, its neighbourhood, and the world facts meshing needs.
 pub struct MeshJob {
     pub key: (i32, i32, i32),
     pub neighborhood: Neighborhood,
-    pub colors: Arc<BiomeColors>,
+    pub env: Arc<MeshEnv>,
     /// Bumped when the world resets, so stale results can be dropped.
     pub generation: u64,
 }
@@ -186,7 +176,7 @@ impl MeshWorkers {
                         };
                         let t = Instant::now();
                         let mesh =
-                            mesher::mesh_section(&models, &job.neighborhood, &job.colors, job.key);
+                            mesher::mesh_section(&models, &job.neighborhood, &job.env, job.key);
                         if tx
                             .send(MeshResult {
                                 mesh,

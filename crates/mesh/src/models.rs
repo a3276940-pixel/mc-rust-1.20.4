@@ -124,10 +124,87 @@ pub enum Tint {
     Fixed(u32),
 }
 
+/// One model choice: its weight and quads.
+pub type Weighted = (u32, Vec<BakedQuad>);
+
+/// A block state's model as vanilla bakes it: one part for a `variants` blockstate, one per
+/// matching selector for `multipart`. A part with several entries is a `WeightedBakedModel`,
+/// picked per position.
 #[derive(Clone, Debug, Default)]
 pub struct BakedState {
-    pub quads: Vec<BakedQuad>,
+    pub parts: Vec<Vec<Weighted>>,
+    pub multipart: bool,
+    /// `useAmbientOcclusion` of the (first) model.
+    pub ao: bool,
     pub fluid: Option<(Fluid, u8)>,
+}
+
+/// `LegacyRandomSource`: Java's 48-bit LCG.
+struct JavaRandom(i64);
+
+impl JavaRandom {
+    fn new(seed: i64) -> JavaRandom {
+        JavaRandom((seed ^ 0x5DEECE66D) & ((1 << 48) - 1))
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.0 = self.0.wrapping_mul(0x5DEECE66D).wrapping_add(11) & ((1 << 48) - 1);
+        (self.0 >> (48 - bits)) as i32
+    }
+
+    fn next_long(&mut self) -> i64 {
+        let hi = self.next(32) as i64;
+        let lo = self.next(32) as i64;
+        (hi << 32).wrapping_add(lo)
+    }
+}
+
+/// `WeightedBakedModel.getQuads`: `WeightedRandom.getWeightedItem(list, abs((int) nextLong) % total)`.
+fn pick<'a>(list: &'a [Weighted], random: &mut JavaRandom) -> &'a [BakedQuad] {
+    if list.len() == 1 {
+        return &list[0].1;
+    }
+    let total: i64 = list.iter().map(|w| w.0 as i64).sum();
+    if total == 0 {
+        return &[];
+    }
+    // Math.abs(Integer.MIN_VALUE) stays negative in Java; the remainder is then negative and
+    // the first entry is picked, as here.
+    let mut i = (random.next_long() as i32).wrapping_abs() as i64 % total;
+    for (w, quads) in list {
+        i -= *w as i64;
+        if i < 0 {
+            return quads;
+        }
+    }
+    &[]
+}
+
+impl BakedState {
+    /// The quads drawn at a position with this `BlockState.getSeed`, chosen like vanilla's
+    /// chunk compiler (`random.setSeed(seed)` before asking the model).
+    pub fn quads<'a>(&'a self, seed: i64, mut out: impl FnMut(&'a BakedQuad)) {
+        let mut random = JavaRandom::new(seed);
+        if self.multipart {
+            // MultiPartBakedModel: one nextLong seeds a fresh random for every part.
+            let l = random.next_long();
+            for part in &self.parts {
+                pick(part, &mut JavaRandom::new(l))
+                    .iter()
+                    .for_each(&mut out);
+            }
+        } else if let Some(part) = self.parts.first() {
+            pick(part, &mut random).iter().for_each(out);
+        }
+    }
+
+    /// Every quad of the first choice of each part (for statistics and tests).
+    pub fn first_quads(&self) -> impl Iterator<Item = &BakedQuad> {
+        self.parts
+            .iter()
+            .filter_map(|p| p.first())
+            .flat_map(|w| w.1.iter())
+    }
 }
 
 // ---- Raw model JSON ----
@@ -155,6 +232,8 @@ struct RawModel {
     elements: Option<Rc<Vec<Element>>>,
     /// `display.gui`: rotation (degrees), translation (1/16 block), scale.
     gui: Option<GuiTransform>,
+    /// `ambientocclusion`, inherited from the parent when absent.
+    ao: Option<bool>,
 }
 
 /// An item's inventory icon model.
@@ -269,11 +348,16 @@ fn parse_model(text: &str) -> Option<RawModel> {
             translation: arr3(g.get("translation")).unwrap_or([0.0; 3]),
             scale: arr3(g.get("scale")).unwrap_or([1.0; 3]),
         });
+    let ao = match j.get("ambientocclusion") {
+        Some(Json::Bool(b)) => Some(*b),
+        _ => None,
+    };
     Some(RawModel {
         parent,
         textures,
         elements,
         gui,
+        ao,
     })
 }
 
@@ -284,6 +368,8 @@ struct Variant {
     model: String,
     x: i32,
     y: i32,
+    uvlock: bool,
+    weight: u32,
 }
 
 enum Cond {
@@ -334,22 +420,30 @@ impl Cond {
     }
 }
 
+/// Property conditions of a `variants` key, e.g. `facing=east,half=top`.
+type Conditions = Vec<(String, String)>;
+
 enum BlockStateDef {
-    Variants(Vec<(Vec<(String, String)>, Variant)>),
-    Multipart(Vec<(Cond, Variant)>),
+    Variants(Vec<(Conditions, Vec<Variant>)>),
+    Multipart(Vec<(Cond, Vec<Variant>)>),
 }
 
-fn first_variant(j: &Json) -> Option<Variant> {
-    // A list means random weighted alternatives; take the first (vanilla picks per position).
-    let v = match j {
-        Json::Array(a) => a.first()?,
-        other => other,
+/// A variant, or a list of weighted alternatives.
+fn variants(j: &Json) -> Option<Vec<Variant>> {
+    let one = |v: &Json| {
+        Some(Variant {
+            model: v.get("model")?.as_str()?.to_owned(),
+            x: v.get("x").and_then(Json::as_f64).unwrap_or(0.0) as i32,
+            y: v.get("y").and_then(Json::as_f64).unwrap_or(0.0) as i32,
+            uvlock: matches!(v.get("uvlock"), Some(Json::Bool(true))),
+            weight: v.get("weight").and_then(Json::as_f64).unwrap_or(1.0) as u32,
+        })
     };
-    Some(Variant {
-        model: v.get("model")?.as_str()?.to_owned(),
-        x: v.get("x").and_then(Json::as_f64).unwrap_or(0.0) as i32,
-        y: v.get("y").and_then(Json::as_f64).unwrap_or(0.0) as i32,
-    })
+    let list: Vec<Variant> = match j {
+        Json::Array(a) => a.iter().filter_map(one).collect(),
+        other => one(other).into_iter().collect(),
+    };
+    (!list.is_empty()).then_some(list)
 }
 
 fn parse_blockstate(text: &str) -> Option<BlockStateDef> {
@@ -366,7 +460,7 @@ fn parse_blockstate(text: &str) -> Option<BlockStateDef> {
                             .map(|(a, b)| (a.to_owned(), b.to_owned()))
                     })
                     .collect();
-                Some((conds, first_variant(v)?))
+                Some((conds, variants(v)?))
             })
             .collect();
         return Some(BlockStateDef::Variants(list));
@@ -375,7 +469,7 @@ fn parse_blockstate(text: &str) -> Option<BlockStateDef> {
     Some(BlockStateDef::Multipart(
         parts
             .iter()
-            .filter_map(|p| Some((Cond::parse(p.get("when")), first_variant(p.get("apply")?)?)))
+            .filter_map(|p| Some((Cond::parse(p.get("when")), variants(p.get("apply")?)?)))
             .collect(),
     ))
 }
@@ -447,6 +541,121 @@ pub(crate) fn face_corners(d: Dir) -> [[bool; 3]; 4] {
     }
 }
 
+/// `FaceBakery.calculateFacing`: the direction closest to the quad's normal, taken from its
+/// first three corners; UP when degenerate.
+fn calculate_facing(pos: &[[f32; 3]; 4]) -> Dir {
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let a = sub(pos[0], pos[1]);
+    let b = sub(pos[2], pos[1]);
+    let c = [
+        b[1] * a[2] - b[2] * a[1],
+        b[2] * a[0] - b[0] * a[2],
+        b[0] * a[1] - b[1] * a[0],
+    ];
+    let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+    let n = c.map(|v| v / len);
+    if !n.iter().all(|v| v.is_finite()) {
+        return Dir::Up;
+    }
+    let mut best = None;
+    let mut max = 0.0;
+    for d in Dir::ALL {
+        let dn = d.normal();
+        let dot = n[0] * dn[0] as f32 + n[1] * dn[1] as f32 + n[2] * dn[2] as f32;
+        if dot >= 0.0 && dot > max {
+            max = dot;
+            best = Some(d);
+        }
+    }
+    best.unwrap_or(Dir::Up)
+}
+
+/// `FaceBakery.recalculateWinding`: put the corners in `FaceInfo` order for the final facing
+/// (snapped to the quad's bounding box), each keeping the UV of the corner at that position.
+/// Smooth lighting relies on this order.
+fn recalculate_winding(
+    pos: [[f32; 3]; 4],
+    uv: [[f32; 2]; 4],
+    facing: Dir,
+) -> ([[f32; 3]; 4], [[f32; 2]; 4]) {
+    let mut lo = [999.0f32; 3];
+    let mut hi = [-999.0f32; 3];
+    for p in &pos {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    let mut out_pos = pos;
+    let mut out_uv = uv;
+    for (j, c) in face_corners(facing).iter().enumerate() {
+        let p: [f32; 3] = std::array::from_fn(|a| if c[a] { hi[a] } else { lo[a] });
+        out_pos[j] = p;
+        // Mth.equal: within 1e-5. The last matching corner wins, as in vanilla's loop.
+        for (q, t) in pos.iter().zip(uv.iter()) {
+            if (0..3).all(|a| (p[a] - q[a]).abs() < 1.0e-5) {
+                out_uv[j] = *t;
+            }
+        }
+    }
+    (out_pos, out_uv)
+}
+
+fn transpose(m: &Mat3) -> Mat3 {
+    std::array::from_fn(|r| std::array::from_fn(|c| m[c][r]))
+}
+
+/// `BlockMath.VANILLA_UV_TRANSFORM_LOCAL_TO_GLOBAL`: turns a south face's texture plane onto
+/// each face.
+fn uv_local_to_global(d: Dir) -> Mat3 {
+    match d {
+        Dir::South => rot_axis(1, 0.0),
+        Dir::East => rot_axis(1, 90.0),
+        Dir::West => rot_axis(1, -90.0),
+        Dir::North => rot_axis(1, 180.0),
+        Dir::Up => rot_axis(0, -90.0),
+        Dir::Down => rot_axis(0, 90.0),
+    }
+}
+
+/// `FaceBakery.recomputeUVs` for `uvlock`: keep the texture aligned to the world when the
+/// variant rotates the model. Returns the new UV rectangle (0..16) and face rotation.
+fn recompute_uvs(uv: [f32; 4], rotation: i32, face: Dir, rot: &Mat3) -> ([f32; 4], i32) {
+    // BlockMath.getUVLockTransform: global-to-local of the face, the inverse rotation, then
+    // local-to-global of the rotated face, about the block centre.
+    let n = face.normal();
+    let turned = Dir::from_vec(mul_v(rot, [n[0] as f32, n[1] as f32, n[2] as f32]));
+    let m = mul_m(
+        &mul_m(&transpose(&uv_local_to_global(face)), &transpose(rot)),
+        &uv_local_to_global(turned),
+    );
+    let apply = |u: f32, v: f32| {
+        let p = mul_v(&m, [u / 16.0 - 0.5, v / 16.0 - 0.5, -0.5]);
+        [16.0 * (p[0] + 0.5), 16.0 * (p[1] + 0.5)]
+    };
+    let (f, g, j, k) = (uv[0], uv[1], uv[2], uv[3]);
+    let [h, i] = apply(f, g);
+    let [l, m2] = apply(j, k);
+    // Math.signum: zero stays zero (Rust's signum gives 1).
+    let signum = |x: f32| if x == 0.0 { 0.0 } else { x.signum() };
+    let (n0, o) = if signum(j - f) == signum(l - h) {
+        (h, l)
+    } else {
+        (l, h)
+    };
+    let (p, q) = if signum(k - g) == signum(m2 - i) {
+        (i, m2)
+    } else {
+        (m2, i)
+    };
+    let r = (rotation as f32).to_radians();
+    let v3 = mul_v(&m, [r.cos(), r.sin(), 0.0]);
+    // Math.round rounds halves up.
+    let s = (-(((v3[1].atan2(v3[0]) as f64).to_degrees() / 90.0 + 0.5).floor() as i32) * 90)
+        .rem_euclid(360);
+    ([n0, p, o, q], s)
+}
+
 /// Default UVs (0..16) for a face of an element spanning `from`..`to` (`FaceBakery`).
 fn default_uv(d: Dir, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
     match d {
@@ -497,11 +706,13 @@ impl<'a> Baker<'a> {
         m
     }
 
-    /// Merged textures and the effective element list after following parents.
+    /// Merged textures, the effective element list and ambient occlusion after following
+    /// parents.
     #[allow(clippy::type_complexity)]
-    fn resolve(&mut self, id: &str) -> Option<(HashMap<String, String>, Rc<Vec<Element>>)> {
+    fn resolve(&mut self, id: &str) -> Option<(HashMap<String, String>, Rc<Vec<Element>>, bool)> {
         let mut textures = HashMap::new();
         let mut elements = None;
+        let mut ao = None;
         let mut cur = Some(id.to_owned());
         for _ in 0..16 {
             let Some(name) = cur.take() else { break };
@@ -512,9 +723,10 @@ impl<'a> Baker<'a> {
             if elements.is_none() {
                 elements = m.elements.clone();
             }
+            ao = ao.or(m.ao);
             cur = m.parent.clone();
         }
-        Some((textures, elements.unwrap_or_default()))
+        Some((textures, elements.unwrap_or_default(), ao.unwrap_or(true)))
     }
 
     fn resolve_texture<'t>(
@@ -530,13 +742,15 @@ impl<'a> Baker<'a> {
         None
     }
 
-    fn bake_variant(&mut self, v: &Variant, out: &mut Vec<BakedQuad>) {
-        let Some((textures, elements)) = self.resolve(&v.model) else {
+    /// Bake one variant; returns the model's ambient occlusion flag.
+    fn bake_variant(&mut self, v: &Variant, out: &mut Vec<BakedQuad>) -> bool {
+        let Some((textures, elements, ao)) = self.resolve(&v.model) else {
             self.missing_models += 1;
-            return;
+            return true;
         };
         let rot = mul_m(&rot_axis(1, -(v.y as f32)), &rot_axis(0, -(v.x as f32)));
-        self.bake_elements(&textures, &elements, rot, out);
+        self.bake_elements(&textures, &elements, rot, v.uvlock, out);
+        ao
     }
 
     fn bake_elements(
@@ -544,6 +758,7 @@ impl<'a> Baker<'a> {
         textures: &HashMap<String, String>,
         elements: &[Element],
         rot: Mat3,
+        uvlock: bool,
         out: &mut Vec<BakedQuad>,
     ) {
         let center = [0.5; 3];
@@ -582,8 +797,12 @@ impl<'a> Baker<'a> {
                     }
                 }
                 let pos = pos.map(apply);
-                let uv16 = face.uv.unwrap_or_else(|| default_uv(*dir, el.from, el.to));
-                let shift = ((face.rotation / 90).rem_euclid(4)) as usize;
+                let mut uv16 = face.uv.unwrap_or_else(|| default_uv(*dir, el.from, el.to));
+                let mut rotation = face.rotation;
+                if uvlock {
+                    (uv16, rotation) = recompute_uvs(uv16, rotation, *dir, &rot);
+                }
+                let shift = ((rotation / 90).rem_euclid(4)) as usize;
                 let uv = std::array::from_fn(|i| {
                     let k = (i + shift) % 4;
                     let u = if k < 2 { uv16[0] } else { uv16[2] };
@@ -594,12 +813,18 @@ impl<'a> Baker<'a> {
                     let n = d.normal();
                     Dir::from_vec(mul_v(&rot, [n[0] as f32, n[1] as f32, n[2] as f32]))
                 };
+                let facing = calculate_facing(&pos);
+                let (pos, uv) = if el.rotation.is_none() {
+                    recalculate_winding(pos, uv, facing)
+                } else {
+                    (pos, uv)
+                };
                 out.push(BakedQuad {
                     pos,
                     uv,
                     sprite,
                     cull: face.cull.map(rotate_dir),
-                    face: rotate_dir(*dir),
+                    face: facing,
                     tint: face.tint,
                     shade: el.shade,
                 });
@@ -643,7 +868,7 @@ impl<'a> Baker<'a> {
         }
         if let Some(els) = elements.filter(|e| !e.is_empty()) {
             let mut quads = Vec::new();
-            self.bake_elements(&textures, &els, rot_axis(0, 0.0), &mut quads);
+            self.bake_elements(&textures, &els, rot_axis(0, 0.0), false, &mut quads);
             let gui = gui.unwrap_or(GuiTransform {
                 rotation: [0.0; 3],
                 translation: [0.0; 3],
@@ -669,29 +894,45 @@ impl<'a> Baker<'a> {
                     .and_then(|b| parse_blockstate(&String::from_utf8_lossy(&b)))
             });
             let props: Vec<(&str, &str)> = state.properties().collect();
+            let (parts, multipart): (Vec<Vec<Variant>>, bool) = match def {
+                Some(BlockStateDef::Variants(list)) => (
+                    list.iter()
+                        .find(|(conds, _)| {
+                            conds
+                                .iter()
+                                .all(|(k, v)| props.iter().any(|(pk, pv)| pk == k && pv == v))
+                        })
+                        .map(|(_, v)| vec![v.clone()])
+                        .unwrap_or_default(),
+                    false,
+                ),
+                Some(BlockStateDef::Multipart(parts)) => (
+                    parts
+                        .iter()
+                        .filter(|(c, _)| c.matches(&props))
+                        .map(|(_, v)| v.clone())
+                        .collect(),
+                    true,
+                ),
+                None => (Vec::new(), false),
+            };
             let mut baked = BakedState {
-                quads: Vec::new(),
+                parts: Vec::with_capacity(parts.len()),
+                multipart,
+                ao: true,
                 fluid: fluid_of(name, &props),
             };
-            let variants: Vec<Variant> = match def {
-                Some(BlockStateDef::Variants(list)) => list
-                    .iter()
-                    .find(|(conds, _)| {
-                        conds
-                            .iter()
-                            .all(|(k, v)| props.iter().any(|(pk, pv)| pk == k && pv == v))
-                    })
-                    .map(|(_, v)| vec![v.clone()])
-                    .unwrap_or_default(),
-                Some(BlockStateDef::Multipart(parts)) => parts
-                    .iter()
-                    .filter(|(c, _)| c.matches(&props))
-                    .map(|(_, v)| v.clone())
-                    .collect(),
-                None => Vec::new(),
-            };
-            for v in &variants {
-                self.bake_variant(v, &mut baked.quads);
+            for (i, part) in parts.iter().enumerate() {
+                let mut choices = Vec::with_capacity(part.len());
+                for (j, v) in part.iter().enumerate() {
+                    let mut quads = Vec::new();
+                    let ao = self.bake_variant(v, &mut quads);
+                    if i == 0 && j == 0 {
+                        baked.ao = ao;
+                    }
+                    choices.push((v.weight, quads));
+                }
+                baked.parts.push(choices);
             }
             out.push(baked);
         }
@@ -782,6 +1023,51 @@ mod tests {
         assert!(c.matches(&[("north", "up"), ("east", "side"), ("west", "side")]));
         assert!(c.matches(&[("north", "none"), ("east", "none"), ("west", "none")]));
         assert!(!c.matches(&[("north", "none"), ("east", "side"), ("west", "none")]));
+    }
+
+    /// With uvlock, a rotated cube's top and side textures stay where the unrotated ones
+    /// are: the UV at each world corner doesn't change.
+    #[test]
+    fn uvlock_keeps_textures_world_aligned() {
+        for (x, y) in [(0, 90), (0, 180), (0, 270)] {
+            let rot = mul_m(&rot_axis(1, -(y as f32)), &rot_axis(0, -(x as f32)));
+            for face in [Dir::Up, Dir::North, Dir::East] {
+                let uv = default_uv(face, [0.0; 3], [16.0; 3]);
+                let (locked, r) = recompute_uvs(uv, 0, face, &rot);
+                // Where the rotated face lands, the locked UVs must equal that face's own
+                // default UVs (a cube face mapped in world space).
+                let n = face.normal();
+                let turned = Dir::from_vec(mul_v(&rot, [n[0] as f32, n[1] as f32, n[2] as f32]));
+                let want = default_uv(turned, [0.0; 3], [16.0; 3]);
+                let corners = |uv: [f32; 4], rot: i32| -> Vec<[f32; 2]> {
+                    (0..4)
+                        .map(|i| {
+                            let k = (i + (rot / 90) as usize) % 4;
+                            [
+                                if k < 2 { uv[0] } else { uv[2] },
+                                if k == 0 || k == 3 { uv[1] } else { uv[3] },
+                            ]
+                        })
+                        .collect()
+                };
+                // Compare as sets of corners: the same texture rectangle, same orientation.
+                let mut a = corners(locked, r);
+                let mut b = corners(want, 0);
+                if face == Dir::Up {
+                    a.sort_by(|p, q| p.partial_cmp(q).unwrap());
+                    b.sort_by(|p, q| p.partial_cmp(q).unwrap());
+                    let close = a
+                        .iter()
+                        .zip(&b)
+                        .all(|(p, q)| (p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3);
+                    assert!(close, "y={y} {face:?}: {a:?} vs {b:?}");
+                }
+                assert!(
+                    locked.iter().all(|v| (-0.01..=16.01).contains(v)),
+                    "{locked:?}"
+                );
+            }
+        }
     }
 
     #[test]

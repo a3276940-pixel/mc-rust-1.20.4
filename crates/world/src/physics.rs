@@ -94,6 +94,47 @@ pub struct StatePhysics {
     pub light_emission: u8,
     /// Sturdy faces, bit = direction (down, up, north, south, west, east).
     pub sturdy: u8,
+    render: u16,
+}
+
+/// Per-state rendering flags (`BlockStateBase` predicates).
+pub mod render_flags {
+    pub const VIEW_BLOCKING: u8 = 1;
+    pub const SOLID_RENDER: u8 = 2;
+    /// `isCollisionShapeFullBlock`.
+    pub const COLLISION_FULL: u8 = 4;
+    /// `emissiveRendering`: drawn at full brightness.
+    pub const EMISSIVE: u8 = 8;
+    pub const CAN_OCCLUDE: u8 = 16;
+    /// `getSeed` uses the lower half's position (two-block plants and doors).
+    pub const SEED_LOWER_HALF: u8 = 32;
+    /// `isSolid()` (the legacy "solid material" test fluids use for their height).
+    pub const LEGACY_SOLID: u8 = 64;
+}
+
+/// Which `Block.skipRendering` override a block has: its faces against a matching neighbour
+/// aren't drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkipRule {
+    None,
+    /// Glass, ice, slime, honey, powder snow: against the same block.
+    SameBlock,
+    /// Panes and bars: vertically against the same block, horizontally when both connect.
+    Pane,
+    /// Mangrove roots: vertically against the same block.
+    SameBlockVertical,
+}
+
+/// Rendering facts, shared by many states.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderInfo {
+    pub light_block: u8,
+    pub flags: u8,
+    pub skip: SkipRule,
+    /// `getShadeBrightness`: 0.2 for full-collision blocks, 1.0 otherwise.
+    pub shade_brightness: f32,
+    /// Face occlusion shape per direction, an index into [`Physics::face_masks`].
+    pub face_masks: [u16; 6],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +160,10 @@ pub struct Physics {
     pub shapes: Vec<Shape>,
     pub states: Vec<StatePhysics>,
     pub blocks: Vec<BlockPhysics>,
+    pub render: Vec<RenderInfo>,
+    /// Face occlusion shapes rasterised to 16x16 cells: bit `c * 16 + b`, b and c being the
+    /// face's other axes in x, y, z order.
+    pub face_masks: Vec<[u8; 32]>,
 }
 
 struct Reader<'a> {
@@ -154,7 +199,7 @@ impl Reader<'_> {
 fn decode(b: &[u8]) -> Physics {
     let mut r = Reader { b, i: 0 };
     assert_eq!(&r.take::<4>(), b"MCPH", "physics.bin magic");
-    assert_eq!(r.u32(), 1, "physics.bin version");
+    assert_eq!(r.u32(), 2, "physics.bin version");
     let shapes = (0..r.u32())
         .map(|_| {
             let coords: [Vec<f64>; 3] = std::array::from_fn(|_| {
@@ -181,6 +226,7 @@ fn decode(b: &[u8]) -> Physics {
             fluid: r.u8(),
             light_emission: r.u8(),
             sturdy: r.u8(),
+            render: r.u16(),
         })
         .collect();
     let blocks = (0..r.u32())
@@ -199,11 +245,28 @@ fn decode(b: &[u8]) -> Physics {
             max_vertical_offset: r.f32(),
         })
         .collect();
+    let render = (0..r.u32())
+        .map(|_| RenderInfo {
+            light_block: r.u8(),
+            flags: r.u8(),
+            skip: match r.u8() {
+                1 => SkipRule::SameBlock,
+                2 => SkipRule::Pane,
+                3 => SkipRule::SameBlockVertical,
+                _ => SkipRule::None,
+            },
+            shade_brightness: r.f32(),
+            face_masks: std::array::from_fn(|_| r.u16()),
+        })
+        .collect();
+    let face_masks = (0..r.u32()).map(|_| r.take::<32>()).collect();
     assert_eq!(r.i, b.len(), "physics.bin has trailing data");
     Physics {
         shapes,
         states,
         blocks,
+        render,
+        face_masks,
     }
 }
 
@@ -254,6 +317,24 @@ impl BlockState {
 
     pub fn light_emission(self) -> u8 {
         self.phys().light_emission
+    }
+
+    pub fn render_info(self) -> &'static RenderInfo {
+        &physics().render[self.phys().render as usize]
+    }
+
+    pub fn has_render_flag(self, flag: u8) -> bool {
+        self.render_info().flags & flag != 0
+    }
+
+    /// `getLightBlock`: how much light the block absorbs (0..=15).
+    pub fn light_block(self) -> u8 {
+        self.render_info().light_block
+    }
+
+    /// `getFaceOcclusionShape` for a direction index (down, up, north, south, west, east).
+    pub fn face_mask(self, dir: usize) -> &'static [u8; 32] {
+        &physics().face_masks[self.render_info().face_masks[dir] as usize]
     }
 
     pub fn block_physics(self) -> &'static BlockPhysics {
@@ -343,6 +424,66 @@ mod tests {
         assert_eq!(st("honey_block", &[]).block_physics().jump_factor, 0.5);
         assert_eq!(st("stone", &[]).block_physics().friction, 0.6);
         assert_eq!(st("obsidian", &[]).block_physics().destroy_time, 50.0);
+    }
+
+    #[test]
+    fn render_info() {
+        use render_flags::*;
+        let stone = st("stone", &[]);
+        assert!(stone.has_render_flag(VIEW_BLOCKING | SOLID_RENDER | COLLISION_FULL | CAN_OCCLUDE));
+        assert_eq!(
+            (stone.light_block(), stone.render_info().shade_brightness),
+            (15, 0.2)
+        );
+        assert!(stone.face_mask(1).iter().all(|&b| b == 0xFF));
+        // Glass lets light through, never blocks the view, and isn't darkened by AO.
+        let glass = st("glass", &[]);
+        assert_eq!(
+            (glass.light_block(), glass.render_info().shade_brightness),
+            (0, 1.0)
+        );
+        assert!(!glass.has_render_flag(VIEW_BLOCKING) && !glass.has_render_flag(CAN_OCCLUDE));
+        assert_eq!(glass.render_info().skip, SkipRule::SameBlock);
+        assert_eq!(
+            st(
+                "glass_pane",
+                &[
+                    ("east", "false"),
+                    ("north", "false"),
+                    ("south", "false"),
+                    ("waterlogged", "false"),
+                    ("west", "false")
+                ]
+            )
+            .render_info()
+            .skip,
+            SkipRule::Pane
+        );
+        // Leaves dim light by one level and darken AO, but don't occlude.
+        let leaves = st(
+            "oak_leaves",
+            &[
+                ("distance", "7"),
+                ("persistent", "false"),
+                ("waterlogged", "false"),
+            ],
+        );
+        assert_eq!(
+            (leaves.light_block(), leaves.render_info().shade_brightness),
+            (1, 0.2)
+        );
+        assert!(!leaves.has_render_flag(CAN_OCCLUDE));
+        // A bottom slab covers its whole bottom face and the lower half of its sides.
+        let slab = st(
+            "stone_slab",
+            &[("type", "bottom"), ("waterlogged", "false")],
+        );
+        assert!(slab.face_mask(0).iter().all(|&b| b == 0xFF));
+        assert!(slab.face_mask(1).iter().all(|&b| b == 0));
+        let north = slab.face_mask(2);
+        assert!(north[..16].iter().all(|&b| b == 0xFF) && north[16..].iter().all(|&b| b == 0));
+        assert!(st("magma_block", &[]).has_render_flag(EMISSIVE));
+        assert!(st("tall_grass", &[("half", "upper")]).has_render_flag(SEED_LOWER_HALF));
     }
 
     #[test]

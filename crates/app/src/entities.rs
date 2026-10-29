@@ -139,9 +139,11 @@ impl Entities {
     }
 
     /// Triangles for every drawable entity near the camera, grouped by texture path.
+    /// `lightmap` is this frame's 16x16 RGBA lightmap.
     pub fn draw(
         &self,
         world: &World,
+        lightmap: &[u8],
         camera: [f64; 3],
         partial: f32,
         max_dist: f64,
@@ -179,7 +181,7 @@ impl Entities {
                 limb_swing: e.walk_pos - e.walk_speed * (1.0 - partial),
                 limb_amount: speed,
                 age: e.age as f32 + partial,
-                light: light_at(world, p),
+                light: light_at(world, lightmap, p, eye_height(e.kind)),
             };
             verts.clear();
             entity::emit(&model, &pose, &mut verts);
@@ -243,16 +245,76 @@ impl Entity {
     }
 }
 
-/// Lightmap brightness at a position (the brighter of sky and block light, like the world).
-fn light_at(world: &World, p: [f64; 3]) -> f32 {
+/// Eye height for common entity types (`EntityDimensions.height * 0.85` unless overridden).
+fn eye_height(kind: &str) -> f32 {
+    match kind {
+        "player" => 1.62,
+        "zombie" | "husk" | "drowned" | "zombie_villager" | "villager" | "wandering_trader"
+        | "witch" | "pillager" | "vindicator" | "evoker" => 1.62,
+        "skeleton" | "stray" => 1.74,
+        "wither_skeleton" => 2.1,
+        "creeper" => 1.445,
+        "enderman" => 2.55,
+        "cow" | "mooshroom" => 1.3,
+        "pig" => 0.765,
+        "sheep" => 1.235,
+        "chicken" => 0.644,
+        "spider" => 0.65,
+        "cave_spider" => 0.45,
+        "wolf" => 0.68,
+        "cat" | "ocelot" => 0.595,
+        "horse" | "donkey" | "mule" => 1.52,
+        "armor_stand" => 1.7775,
+        _ => 1.0,
+    }
+}
+
+/// The lightmap colour at an entity's eyes (`getLightProbePosition`), sampled like the
+/// shaders do: coordinates `level * 16 / 256` with linear filtering, which lands halfway
+/// between texels `level - 1` and `level`.
+fn light_at(world: &World, lightmap: &[u8], feet: [f64; 3], eye_height: f32) -> [f32; 3] {
     let (x, y, z) = (
-        p[0].floor() as i32,
-        (p[1] + 0.5).floor() as i32,
-        p[2].floor() as i32,
+        feet[0].floor() as i32,
+        (feet[1] + eye_height as f64).floor() as i32,
+        feet[2].floor() as i32,
     );
-    let level = world.chunk(x >> 4, z >> 4).map_or(15, |c| {
-        c.sky_light((x & 15) as usize, y, (z & 15) as usize)
-            .max(c.block_light((x & 15) as usize, y, (z & 15) as usize))
+    let (sky, block) = world.chunk(x >> 4, z >> 4).map_or((15, 0), |c| {
+        (
+            c.sky_light((x & 15) as usize, y, (z & 15) as usize),
+            c.block_light((x & 15) as usize, y, (z & 15) as usize),
+        )
     });
-    mc_mesh::mesher::brightness(level)
+    let texel = |s: usize, b: usize| -> [f32; 3] {
+        let o = (s * 16 + b) * 4;
+        lightmap.get(o..o + 3).map_or([1.0; 3], |p| {
+            [
+                p[0] as f32 / 255.0,
+                p[1] as f32 / 255.0,
+                p[2] as f32 / 255.0,
+            ]
+        })
+    };
+    // Texel coordinate minus half a texel, clamped to the texture like the shader's clamp.
+    let axis = |level: u8| -> (usize, usize, f32) {
+        let t = (level as f32 - 0.5).clamp(0.0, 15.0);
+        (
+            t.floor() as usize,
+            (t.floor() as usize + 1).min(15),
+            t.fract(),
+        )
+    };
+    let (s0, s1, fs) = axis(sky);
+    let (b0, b1, fb) = axis(block);
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    mix(
+        mix(texel(s0, b0), texel(s0, b1), fb),
+        mix(texel(s1, b0), texel(s1, b1), fb),
+        fs,
+    )
 }

@@ -5,16 +5,24 @@ use crate::registry::BlockState;
 use mc_protocol::codec::{BlockPos, Reader, Result};
 use std::collections::HashMap;
 
-/// Side length of a meshing neighbourhood: 16 plus a one-block border.
-pub const N: usize = 18;
+/// Width of the border around a meshing neighbourhood. Smooth lighting looks two blocks out
+/// from a face (the block in front of a corner neighbour).
+pub const BORDER: usize = 2;
+/// Side length of a meshing neighbourhood: 16 plus the border on both sides.
+pub const N: usize = 16 + 2 * BORDER;
 const N3: usize = N * N * N;
+/// Side length of the biome grid around a section, in 4x4x4 cells ("quarts"): cells -1..=4
+/// relative to the section, everything vanilla's biome zoom and 5x5 blending can reach.
+pub const BQ: usize = 6;
 
-/// A section with its one-block border. Index `(y * 18 + z) * 18 + x`, where 0 is the border.
+/// A section with its border. Index `(y * N + z) * N + x`, where `BORDER` is the section's
+/// first block.
 pub struct Neighborhood {
     pub blocks: Vec<u16>,
     pub sky: Vec<u8>,
     pub block_light: Vec<u8>,
-    /// Biome id per column of the section (index z * 16 + x), sampled at its middle.
+    /// Biome id per quart, index `(qy * BQ + qz) * BQ + qx` for quarts -1..=4 relative to the
+    /// section. `u32::MAX` where no chunk is loaded (vanilla's client uses plains there).
     pub biomes: Vec<u32>,
 }
 
@@ -127,21 +135,22 @@ impl World {
             blocks: vec![0; N3],
             sky: vec![0; N3],
             block_light: vec![0; N3],
-            biomes: vec![0; 256],
+            biomes: vec![u32::MAX; BQ * BQ * BQ],
         };
         let near: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
             std::array::from_fn(|dx| self.chunks.get(&(cx + dx as i32 - 1, cz + dz as i32 - 1)))
         });
         let y0 = sy * 16;
-        for ly in 0..18 {
-            let y = y0 + ly as i32 - 1;
-            for lz in 0..18 {
-                let wz = lz as i32 - 1;
+        let b = BORDER as i32;
+        for ly in 0..N {
+            let y = y0 + ly as i32 - b;
+            for lz in 0..N {
+                let wz = lz as i32 - b;
                 let (dz, z) = (((wz >> 4) + 1) as usize, (wz & 15) as usize);
-                for lx in 0..18 {
-                    let wx = lx as i32 - 1;
+                for lx in 0..N {
+                    let wx = lx as i32 - b;
                     let (dx, x) = (((wx >> 4) + 1) as usize, (wx & 15) as usize);
-                    let i = (ly * 18 + lz) * 18 + lx;
+                    let i = (ly * N + lz) * N + lx;
                     match near[dz][dx] {
                         Some(c) => {
                             n.blocks[i] = c.block(x, y, z).0;
@@ -154,13 +163,28 @@ impl World {
                 }
             }
         }
-        let center = near[1][1].unwrap();
-        for z in 0..16 {
-            for x in 0..16 {
-                n.biomes[z * 16 + x] = center.biome(x, y0 + 8, z);
+        let (qx0, qy0, qz0) = (cx * 4 - 1, sy * 4 - 1, cz * 4 - 1);
+        for qy in 0..BQ {
+            for qz in 0..BQ {
+                for qx in 0..BQ {
+                    n.biomes[(qy * BQ + qz) * BQ + qx] =
+                        self.noise_biome(qx0 + qx as i32, qy0 + qy as i32, qz0 + qz as i32);
+                }
             }
         }
         Some(n)
+    }
+
+    /// Biome id of a quart (4x4x4 cell), `ChunkAccess.getNoiseBiome`: y is clamped to the
+    /// dimension's range. `u32::MAX` if the chunk isn't loaded.
+    pub fn noise_biome(&self, qx: i32, qy: i32, qz: i32) -> u32 {
+        let Some(c) = self.chunks.get(&(qx >> 2, qz >> 2)) else {
+            return u32::MAX;
+        };
+        let lo = self.shape.min_y >> 2;
+        let hi = lo + (self.shape.height >> 2) - 1;
+        let y = qy.clamp(lo, hi) * 4;
+        c.biome(((qx & 3) * 4) as usize, y, ((qz & 3) * 4) as usize)
     }
 
     /// True if the section holds no blocks at all (nothing to mesh).

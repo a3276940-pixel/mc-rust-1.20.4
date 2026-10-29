@@ -10,6 +10,8 @@ pub struct RegistryInfo {
     pub dimension_types: HashMap<String, (i32, i32)>,
     /// Dimension types flagged `ultrawarm` (the Nether): lava flows faster and pushes harder.
     pub ultra_warm: Vec<String>,
+    /// Lighting and sky facts per dimension type name.
+    pub dimension_render: HashMap<String, DimensionRender>,
     /// Biome names indexed by network id.
     pub biomes: Vec<String>,
     /// Chat types by network id: (translation key, parameter names like "sender"/"content").
@@ -18,12 +20,37 @@ pub struct RegistryInfo {
     pub biome_climate: Vec<BiomeClimate>,
 }
 
+/// What a dimension type says about light and sky.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DimensionRender {
+    /// `ambient_light`: the lightmap's floor (0.1 in the Nether).
+    pub ambient_light: f32,
+    /// `effects`: which `DimensionSpecialEffects` the client uses.
+    pub effects: String,
+    /// `fixed_time`: the Nether and End never change time of day.
+    pub fixed_time: Option<i64>,
+    pub has_skylight: bool,
+}
+
+impl Default for DimensionRender {
+    /// The overworld.
+    fn default() -> Self {
+        DimensionRender {
+            ambient_light: 0.0,
+            effects: "minecraft:overworld".into(),
+            fixed_time: None,
+            has_skylight: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BiomeClimate {
     pub temperature: f32,
     pub downfall: f32,
     pub water_color: u32,
     pub sky_color: u32,
+    pub fog_color: u32,
     pub grass_color: Option<u32>,
     pub foliage_color: Option<u32>,
     /// `grass_color_modifier`: 0 none, 1 dark_forest, 2 swamp.
@@ -38,6 +65,7 @@ impl Default for BiomeClimate {
             downfall: 0.4,
             water_color: 0x3F76E4,
             sky_color: 0x78A7FF,
+            fog_color: 0xC0D8FF,
             grass_color: None,
             foliage_color: None,
             grass_modifier: 0,
@@ -60,6 +88,7 @@ fn climate(el: Option<&Nbt>) -> BiomeClimate {
         let color = |k: &str| fx.get(k).and_then(Nbt::as_i64).map(|v| v as u32 & 0xFFFFFF);
         c.water_color = color("water_color").unwrap_or(c.water_color);
         c.sky_color = color("sky_color").unwrap_or(c.sky_color);
+        c.fog_color = color("fog_color").unwrap_or(c.fog_color);
         c.grass_color = color("grass_color");
         c.foliage_color = color("foliage_color");
         c.grass_modifier = match fx.get("grass_color_modifier").and_then(Nbt::as_str) {
@@ -102,6 +131,25 @@ impl RegistryInfo {
             if get("ultrawarm") == Some(1) {
                 info.ultra_warm.push(name.to_owned());
             }
+            let ambient = match el.and_then(|e| e.get("ambient_light")) {
+                Some(Nbt::Float(v)) => *v,
+                Some(Nbt::Double(v)) => *v as f32,
+                _ => 0.0,
+            };
+            let effects = el
+                .and_then(|e| e.get("effects"))
+                .and_then(Nbt::as_str)
+                .unwrap_or("minecraft:overworld")
+                .to_owned();
+            info.dimension_render.insert(
+                name.to_owned(),
+                DimensionRender {
+                    ambient_light: ambient,
+                    effects,
+                    fixed_time: get("fixed_time"),
+                    has_skylight: get("has_skylight") != Some(0),
+                },
+            );
         }
         let mut biomes: Vec<(i64, &str, BiomeClimate)> = entries(codec, "minecraft:worldgen/biome")
             .map(|(n, id, el)| (id, n, climate(el)))

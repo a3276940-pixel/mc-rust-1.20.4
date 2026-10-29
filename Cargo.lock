@@ -808,6 +808,7 @@ name = "mc-mesh"
 version = "0.1.0"
 dependencies = [
  "mc-assets",
+ "mc-physics",
  "mc-protocol",
  "mc-world",
 ]

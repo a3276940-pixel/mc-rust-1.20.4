@@ -8,17 +8,23 @@
 // See tools/extract-physics/README.md for where the jars come from.
 //
 // Format (big-endian, read by crates/world/src/physics.rs):
-//   "MCPH" u32 version=1
+//   "MCPH" u32 version=2
 //   u32 shapes; per shape:
 //     3 x (u8 n, n+1 x f64 coords)       voxel grid boundaries per axis (x, y, z)
 //     ceil(nx*ny*nz/8) bytes             fullness bits, index (x*ny + y)*nz + z, LSB first
 //     u8 boxes, boxes x 6 f64            VoxelShape.toAabbs() in vanilla order
 //   u32 states; per state:
 //     u16 collision shape, u16 outline shape, u8 flags, u8 fluid, u8 light emission,
-//     u8 sturdy faces (bit = Direction 3D data value: down, up, north, south, west, east)
+//     u8 sturdy faces (bit = Direction 3D data value: down, up, north, south, west, east),
+//     u16 render record
 //   u32 blocks; per block:
 //     f32 friction, speed factor, jump factor, destroy time, explosion resistance,
 //     u8 offset type (0 none, 1 XZ, 2 XYZ), f32 max horizontal offset, f32 max vertical offset
+//   u32 render records; per record (distinct combinations, shared by many states):
+//     u8 light block (getLightBlock), u8 render flags, u8 skip-rendering rule,
+//     f32 shade brightness (getShadeBrightness), 6 x u16 face occlusion mask (per direction)
+//   u32 face masks; per mask 32 bytes: 16x16 bits, bit (c * 16 + b) for the cell whose centre
+//     lies in getFaceOcclusionShape, b and c being the face's other axes in x, y, z order
 
 import java.io.*;
 import java.lang.reflect.*;
@@ -31,6 +37,12 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.HalfTransparentBlock;
+import net.minecraft.world.level.block.IronBarsBlock;
+import net.minecraft.world.level.block.MangroveRootsBlock;
+import net.minecraft.world.level.block.PowderSnowBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FlowingFluid;
 import net.minecraft.world.level.material.FluidState;
@@ -45,6 +57,11 @@ public class ExtractPhysics {
     // State flags.
     static final int REPLACEABLE = 1, REQUIRES_TOOL = 2, LARGE_COLLISION = 4, AIR = 8, BLOCKS_MOTION = 16,
             OFFSET_COLLISION = 32, OFFSET_OUTLINE = 64, SUFFOCATING = 128;
+    // Render flags.
+    static final int VIEW_BLOCKING = 1, SOLID_RENDER = 2, COLLISION_FULL = 4, EMISSIVE = 8, CAN_OCCLUDE = 16,
+            SEED_LOWER_HALF = 32, LEGACY_SOLID = 64;
+    // Skip-rendering rules (Block.skipRendering overrides): same block, panes, mangrove roots (vertical).
+    static final int SKIP_NONE = 0, SKIP_SAME = 1, SKIP_PANE = 2, SKIP_SAME_VERTICAL = 3;
 
     static Field shapeField;
     static Method getCoord;
@@ -58,6 +75,10 @@ public class ExtractPhysics {
         getCoord.setAccessible(true);
 
         Map<String, Integer> shapeIds = new HashMap<>();
+        Map<String, Integer> maskIds = new HashMap<>();
+        List<byte[]> masks = new ArrayList<>();
+        Map<String, Integer> recordIds = new HashMap<>();
+        List<byte[]> records = new ArrayList<>();
         List<byte[]> shapes = new ArrayList<>();
         ByteArrayOutputStream statesBytes = new ByteArrayOutputStream();
         DataOutputStream st = new DataOutputStream(statesBytes);
@@ -99,6 +120,27 @@ public class ExtractPhysics {
             st.writeByte(fluid(s.getFluidState()));
             st.writeByte(s.getLightEmission());
             st.writeByte(sturdy);
+            EmptyBlockGetter e = EmptyBlockGetter.INSTANCE;
+            ByteArrayOutputStream recBytes = new ByteArrayOutputStream();
+            DataOutputStream rec = new DataOutputStream(recBytes);
+            rec.writeByte(s.getLightBlock(e, zero));
+            int render = 0;
+            if (s.isViewBlocking(e, zero)) render |= VIEW_BLOCKING;
+            if (s.isSolidRender(e, zero)) render |= SOLID_RENDER;
+            if (s.isCollisionShapeFullBlock(e, zero)) render |= COLLISION_FULL;
+            if (s.emissiveRendering(e, zero)) render |= EMISSIVE;
+            if (s.canOcclude()) render |= CAN_OCCLUDE;
+            // getSeed overrides: two-block plants and doors seed both halves from the lower one.
+            if (s.getBlock() instanceof DoublePlantBlock || s.getBlock() instanceof DoorBlock) render |= SEED_LOWER_HALF;
+            if (s.isSolid()) render |= LEGACY_SOLID;
+            rec.writeByte(render);
+            Block b = s.getBlock();
+            int skip = b instanceof HalfTransparentBlock || b instanceof PowderSnowBlock ? SKIP_SAME
+                    : b instanceof IronBarsBlock ? SKIP_PANE : b instanceof MangroveRootsBlock ? SKIP_SAME_VERTICAL : SKIP_NONE;
+            rec.writeByte(skip);
+            rec.writeFloat(s.getShadeBrightness(e, zero));
+            for (Direction d : Direction.values()) rec.writeShort(internMask(faceMask(s.getFaceOcclusionShape(e, zero, d), d), maskIds, masks));
+            st.writeShort(internMask(recBytes.toByteArray(), recordIds, records));
         }
 
         ByteArrayOutputStream blocksBytes = new ByteArrayOutputStream();
@@ -126,15 +168,19 @@ public class ExtractPhysics {
 
         try (DataOutputStream o = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(args[0])))) {
             o.writeBytes("MCPH");
-            o.writeInt(1);
+            o.writeInt(2);
             o.writeInt(shapes.size());
             for (byte[] s : shapes) o.write(s);
             o.writeInt(states);
             o.write(statesBytes.toByteArray());
             o.writeInt(blocks);
             o.write(blocksBytes.toByteArray());
+            o.writeInt(records.size());
+            for (byte[] r : records) o.write(r);
+            o.writeInt(masks.size());
+            for (byte[] m : masks) o.write(m);
         }
-        System.out.printf("%d states, %d blocks, %d distinct shapes, %d offset states -> %s%n", states, blocks, shapes.size(), offsetStates, args[0]);
+        System.out.printf("%d states, %d blocks, %d distinct shapes, %d offset states, %d render records, %d face masks -> %s%n", states, blocks, shapes.size(), offsetStates, records.size(), masks.size(), args[0]);
     }
 
     /// bits 0-3 amount (0 = no fluid), bits 4-5 type (1 water, 2 lava), bit 6 falling, bit 7 source.
@@ -145,6 +191,33 @@ public class ExtractPhysics {
         if (f.hasProperty(FlowingFluid.FALLING) && f.getValue(FlowingFluid.FALLING)) v |= 64;
         if (f.isSource()) v |= 128;
         return v;
+    }
+
+    /// Rasterise a face occlusion shape onto the 16x16 grid of the face (cell centres).
+    static byte[] faceMask(VoxelShape s, Direction d) {
+        int a = d.getAxis().ordinal();
+        int ba = a == 0 ? 1 : 0, ca = a == 2 ? 1 : 2;
+        byte[] m = new byte[32];
+        for (AABB box : s.toAabbs()) {
+            double[] lo = {box.minX, box.minY, box.minZ}, hi = {box.maxX, box.maxY, box.maxZ};
+            for (int c = 0; c < 16; c++)
+                for (int bb = 0; bb < 16; bb++) {
+                    double u = (bb + 0.5) / 16, v = (c + 0.5) / 16;
+                    if (u > lo[ba] && u < hi[ba] && v > lo[ca] && v < hi[ca]) m[(c * 16 + bb) >> 3] |= (byte) (1 << ((c * 16 + bb) & 7));
+                }
+        }
+        return m;
+    }
+
+    static int internMask(byte[] m, Map<String, Integer> ids, List<byte[]> masks) {
+        String key = Base64.getEncoder().encodeToString(m);
+        Integer id = ids.get(key);
+        if (id == null) {
+            id = masks.size();
+            ids.put(key, id);
+            masks.add(m);
+        }
+        return id;
     }
 
     static int intern(VoxelShape s, Map<String, Integer> ids, List<byte[]> shapes) throws Exception {

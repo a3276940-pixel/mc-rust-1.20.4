@@ -399,8 +399,8 @@ pub struct Pose {
     pub limb_amount: f32,
     /// Ticks lived plus the partial tick (arm bob).
     pub age: f32,
-    /// Lightmap brightness at the entity (0..1).
-    pub light: f32,
+    /// Lightmap colour at the entity (0..1 per channel).
+    pub light: [f32; 3],
 }
 
 type M4 = [[f32; 4]; 4];
@@ -552,14 +552,16 @@ fn part(p: &Part, anim: Anim, pose: &Pose, parent: &M4, out: &mut Vec<EntityVert
     for poly in &p.polys {
         let n = apply(&m, poly.normal, 0.0);
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
-        let k = shade([n[0] / len, n[1] / len, n[2] / len]) * pose.light;
-        let c = (k * 255.0).round().clamp(0.0, 255.0) as u8;
+        let k = shade([n[0] / len, n[1] / len, n[2] / len]);
+        let c = pose
+            .light
+            .map(|l| (k * l * 255.0).round().clamp(0.0, 255.0) as u8);
         let v: [EntityVertex; 4] = std::array::from_fn(|i| {
             let q = poly.v[i];
             EntityVertex {
                 pos: apply(&m, [q[0] / 16.0, q[1] / 16.0, q[2] / 16.0], 1.0),
                 uv: [q[3], q[4]],
-                color: [c, c, c, 255],
+                color: [c[0], c[1], c[2], 255],
             }
         });
         out.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
@@ -601,7 +603,7 @@ mod tests {
         emit(
             &m,
             &Pose {
-                light: 1.0,
+                light: [1.0; 3],
                 ..Default::default()
             },
             &mut v,
@@ -617,7 +619,7 @@ mod tests {
         emit(
             &m,
             &Pose {
-                light: 1.0,
+                light: [1.0; 3],
                 ..Default::default()
             },
             &mut v,

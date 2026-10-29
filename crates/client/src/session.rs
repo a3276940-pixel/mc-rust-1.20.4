@@ -89,11 +89,13 @@ pub enum Event {
         dimension_type: String,
         game_mode: u8,
         view_distance: i32,
+        hashed_seed: i64,
     },
     Respawned {
         dimension: String,
         dimension_type: String,
         game_mode: u8,
+        hashed_seed: i64,
     },
     /// Position after a server teleport (already confirmed). Not sent with `app_moves_player`.
     Teleported {
@@ -103,6 +105,16 @@ pub enum Event {
     /// Synchronize Player Position for the app to apply and confirm (`app_moves_player`).
     SyncPosition(play::SyncPosition),
     GameMode(u8),
+    /// Set Time: (world age, day time; a negative day time stops the daylight cycle).
+    Time {
+        game_time: i64,
+        day_time: i64,
+    },
+    /// Weather game events (1 begin rain, 2 end rain, 7 rain level, 8 thunder level).
+    Weather {
+        event: u8,
+        value: f32,
+    },
     Abilities(play::CPlayerAbilities),
     /// Attributes of the player's own entity.
     Attributes(Vec<play::AttributeSnapshot>),
@@ -667,6 +679,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 dimension_type: l.spawn.dimension_type,
                 game_mode: l.spawn.game_mode,
                 view_distance: l.view_distance,
+                hashed_seed: l.spawn.hashed_seed,
             });
         }
         C::SyncPosition(t) if ctx.cfg.app_moves_player => {
@@ -758,6 +771,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 dimension: r.spawn.dimension_name,
                 dimension_type: r.spawn.dimension_type,
                 game_mode: r.spawn.game_mode,
+                hashed_seed: r.spawn.hashed_seed,
             });
         }
         C::SetCenterChunk(c) => ctx.emit(Event::CenterChunk { x: c.x, z: c.z }),
@@ -779,6 +793,14 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         C::GameEvent(e) if e.event == play::GameEvent::CHANGE_GAME_MODE => {
             ctx.emit(Event::GameMode(e.value as u8))
         }
+        C::GameEvent(e) if matches!(e.event, 1 | 2 | 7 | 8) => ctx.emit(Event::Weather {
+            event: e.event,
+            value: e.value,
+        }),
+        C::UpdateTime(t) => ctx.emit(Event::Time {
+            game_time: t.world_age,
+            day_time: t.time_of_day,
+        }),
         C::PlayerAbilities(a) => ctx.emit(Event::Abilities(a)),
         C::UpdateAttributes(a) if a.entity_id == ctx.entity_id => {
             ctx.emit(Event::Attributes(a.attributes))
@@ -803,8 +825,7 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         | C::BundleDelimiter(_)
         | C::PluginMessage(_)
         | C::RemoveResourcePack(_)
-        | C::SetDefaultSpawn(_)
-        | C::UpdateTime(_) => {}
+        | C::SetDefaultSpawn(_) => {}
         C::ChunkData(_) => unreachable!("handled above"),
         C::Unknown { id, len } => note_unknown(ctx, id, len),
     }

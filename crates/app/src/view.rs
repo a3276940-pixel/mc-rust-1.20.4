@@ -2,7 +2,8 @@
 //! results, frees unloaded chunks, and builds the camera for each frame.
 
 use mc_assets::Assets;
-use mc_mesh::mesher::BiomeColors;
+use mc_mesh::atlas::Animations;
+use mc_mesh::mesher::MeshEnv;
 use mc_mesh::{BlockModels, FaceQuad, MeshJob, MeshWorkers, QuadVertex};
 use mc_platform::{Level, Platform};
 use mc_render::{Renderer, SectionUpload, WorldFrame};
@@ -27,7 +28,8 @@ pub struct WorldView {
     workers: MeshWorkers,
     generation: u64,
     pending: HashSet<(i32, i32)>,
-    colors: Arc<BiomeColors>,
+    env: Arc<MeshEnv>,
+    animations: Animations,
     pub stats: MeshStats,
 }
 
@@ -44,30 +46,69 @@ fn as_bytes<T: Plain>(v: &[T]) -> &[u8] {
 
 impl WorldView {
     pub fn new(assets: &Assets, renderer: &mut Renderer, platform: &dyn Platform) -> WorldView {
-        let models = Arc::new(BlockModels::load(assets));
+        let mut models = BlockModels::load(assets);
+        let animations = models.atlas.take_animations();
         let s = &models.stats;
         platform.log(
             Level::Info,
             &format!(
-                "block models: {} states, {} quads, {} sprites in {:?} (missing: {} models, {} textures)",
-                s.states, s.quads, s.sprites, s.load_time, s.missing_models, s.missing_textures
+                "block models: {} states, {} quads, {} sprites ({} animated) in {:?} (missing: {} models, {} textures)",
+                s.states,
+                s.quads,
+                s.sprites,
+                animations.len(),
+                s.load_time,
+                s.missing_models,
+                s.missing_textures
             ),
         );
-        let a = &models.atlas.image;
-        renderer.init_world(a.width, a.height, &a.rgba, mc_mesh::atlas::CELL);
+        let levels: Vec<(u32, u32, &[u8])> = models
+            .atlas
+            .levels
+            .iter()
+            .map(|l| (l.width, l.height, l.rgba.as_slice()))
+            .collect();
+        renderer.init_world(&levels, mc_mesh::atlas::CELL);
+        let models = Arc::new(models);
         let threads = std::thread::available_parallelism()
             .map_or(2, |n| n.get().saturating_sub(1))
             .clamp(1, 4);
         let workers = MeshWorkers::new(models.clone(), threads);
-        let colors = Arc::new(models.biome_colors(&[mc_world::BiomeClimate::default()]));
         WorldView {
             models,
             workers,
             generation: 0,
             pending: HashSet::new(),
-            colors,
+            env: Arc::new(MeshEnv::default()),
+            animations,
             stats: MeshStats::default(),
         }
+    }
+
+    /// Step animated textures by one client tick and upload the frames that changed.
+    pub fn tick_animations(&mut self, renderer: &mut Renderer) {
+        for u in self.animations.tick() {
+            for (k, img) in u.levels.iter().enumerate() {
+                renderer.update_atlas(
+                    k as u32,
+                    u.x >> k,
+                    u.y >> k,
+                    img.width,
+                    img.height,
+                    &img.rgba,
+                );
+            }
+        }
+    }
+
+    /// The hashed seed from Login/Respawn, for the biome zoom.
+    pub fn set_seed(&mut self, seed: i64) {
+        Arc::make_mut(&mut self.env).zoom_seed = seed;
+    }
+
+    /// Dimension effects that change meshing (the Nether's even face shading).
+    pub fn set_dimension(&mut self, constant_ambient: bool) {
+        Arc::make_mut(&mut self.env).constant_ambient = constant_ambient;
     }
 
     /// New world (join, respawn, dimension change, disconnect): drop all meshes.
@@ -80,7 +121,13 @@ impl WorldView {
 
     pub fn set_registry(&mut self, registry: &RegistryInfo) {
         if !registry.biome_climate.is_empty() {
-            self.colors = Arc::new(self.models.biome_colors(&registry.biome_climate));
+            let env = Arc::make_mut(&mut self.env);
+            env.colors = self.models.biome_colors(&registry.biome_climate);
+            env.plains = registry
+                .biomes
+                .iter()
+                .position(|b| b == "minecraft:plains")
+                .unwrap_or(0) as u32;
         }
     }
 
@@ -128,7 +175,7 @@ impl WorldView {
                     self.workers.submit(MeshJob {
                         key,
                         neighborhood: n,
-                        colors: self.colors.clone(),
+                        env: self.env.clone(),
                         generation: self.generation,
                     });
                     self.stats.in_flight += 1;
@@ -241,17 +288,20 @@ pub fn world_frame(
     pitch: f32,
     aspect: f32,
     render_distance: i32,
-    sky: u32,
+    fog: [f32; 3],
 ) -> WorldFrame {
     let end = render_distance as f32 * 16.0;
     let start = end - (end / 10.0).clamp(4.0, 64.0);
-    let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
     WorldFrame {
-        view_proj: view_proj(yaw, pitch, aspect, 70.0, end + 64.0),
+        // GameRenderer.getDepthFar: four times the render distance (the sky disc is 512 out).
+        view_proj: view_proj(yaw, pitch, aspect, 70.0, end * 4.0),
         camera: eye,
-        fog_color: [c(16), c(8), c(0)],
+        fog_color: fog,
         fog_start: start,
         fog_end: end,
+        lightmap: None,
+        sky: None,
+        clouds: None,
         outline: Vec::new(),
         entities: Vec::new(),
     }

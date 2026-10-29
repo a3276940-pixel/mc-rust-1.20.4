@@ -6,10 +6,12 @@
 
 mod gui;
 mod panorama;
+mod sky;
 mod world;
 
 pub use gui::{DrawList, TextureId, Vertex};
 pub use panorama::Panorama;
+pub use sky::{CloudFrame, SkyFrame};
 pub use world::{EntityBatch, SectionUpload, WorldFrame, WorldStats};
 
 use std::future::Future;
@@ -106,6 +108,8 @@ pub struct Renderer {
     gui: gui::GuiPipeline,
     panorama: panorama::PanoramaPipeline,
     world: Option<world::WorldRenderer>,
+    sky: Option<sky::SkyRenderer>,
+    clouds: Option<sky::CloudRenderer>,
 }
 
 impl Renderer {
@@ -118,18 +122,52 @@ impl Renderer {
             gui,
             panorama,
             world: None,
+            sky: None,
+            clouds: None,
         }
     }
 
-    /// Set up the world pass with the block atlas (RGBA8, `cell_px`-pixel cells).
-    pub fn init_world(&mut self, width: u32, height: u32, rgba: &[u8], cell_px: u32) {
+    /// Set up the world pass with the block atlas (RGBA8, `cell_px`-pixel cells) at every
+    /// mipmap level, level 0 first.
+    pub fn init_world(&mut self, levels: &[(u32, u32, &[u8])], cell_px: u32) {
         self.world = Some(world::WorldRenderer::new(
             &self.gpu.device,
             &self.gpu.queue,
             self.format,
-            (width, height, rgba),
+            levels,
             cell_px,
         ));
+    }
+
+    /// Set up the sky with `environment/sun.png`, `moon_phases.png` and `clouds.png` (RGBA8).
+    pub fn init_sky(
+        &mut self,
+        sun: (u32, u32, &[u8]),
+        moon: (u32, u32, &[u8]),
+        clouds: (u32, u32, &[u8]),
+    ) {
+        self.sky = Some(sky::SkyRenderer::new(
+            &self.gpu.device,
+            &self.gpu.queue,
+            self.format,
+            world::DEPTH_FORMAT,
+            sun,
+            moon,
+        ));
+        self.clouds = Some(sky::CloudRenderer::new(
+            &self.gpu.device,
+            &self.gpu.queue,
+            self.format,
+            world::DEPTH_FORMAT,
+            clouds,
+        ));
+    }
+
+    /// Replace a rectangle of the block atlas at one mipmap level (animated sprites).
+    pub fn update_atlas(&mut self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
+        if let Some(world) = &self.world {
+            world.update_atlas(&self.gpu.queue, level, x, y, w, h, rgba);
+        }
     }
 
     pub fn upload_section(&mut self, s: &SectionUpload) {
@@ -207,6 +245,25 @@ impl Renderer {
         // World pass (needs a depth buffer, so it can't share a pass with the GUI pipelines).
         if let (Some(frame), Some(world)) = (&list.world, &mut self.world) {
             let order = world.prepare(device, &self.gpu.queue, frame, w, h);
+            if let Some(sky) = &mut self.sky {
+                sky.prepare(
+                    &self.gpu.queue,
+                    &frame.view_proj,
+                    frame.fog_color,
+                    frame.fog_end,
+                    frame.sky.as_ref(),
+                );
+            }
+            if let Some(clouds) = &mut self.clouds {
+                clouds.prepare(
+                    device,
+                    &self.gpu.queue,
+                    &frame.view_proj,
+                    frame.fog_color,
+                    [frame.fog_start, frame.fog_end],
+                    frame.clouds.as_ref(),
+                );
+            }
             world.ensure_depth(device, w, h);
             let world = &*world;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -230,7 +287,14 @@ impl Renderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            if let Some(sky) = &self.sky {
+                sky.draw(&mut pass);
+            }
             world.draw(&mut pass, &order);
+            // Clouds go after translucent terrain, like vanilla.
+            if let Some(clouds) = &self.clouds {
+                clouds.draw(&mut pass);
+            }
             gui_load = wgpu::LoadOp::Load;
         }
         {

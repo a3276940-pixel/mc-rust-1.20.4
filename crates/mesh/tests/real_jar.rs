@@ -3,9 +3,10 @@
 
 use mc_assets::Assets;
 use mc_mesh::atlas::Layer;
-use mc_mesh::models::{Dir, Fluid};
+use mc_mesh::mesher::MeshEnv;
 use mc_mesh::{mesher, BlockModels};
-use mc_world::{BiomeClimate, BlockState, World, WorldShape};
+use mc_world::store::{BORDER, BQ, N};
+use mc_world::{BiomeClimate, BlockState, Neighborhood, World, WorldShape};
 use std::time::Instant;
 
 fn models() -> Option<BlockModels> {
@@ -33,25 +34,20 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     assert_eq!(s.missing_models, 0, "every referenced model resolves");
     assert_eq!(s.missing_textures, 0, "every referenced texture exists");
 
-    let all = (1 << 6) - 1;
-    assert_eq!(m.occludes[state("stone")], all);
-    assert_eq!(m.occludes[state("grass_block")], all);
-    assert_eq!(
-        m.occludes[state("oak_leaves")],
-        0,
-        "leaves are cutout and never cull"
-    );
-    assert_eq!(m.occludes[state("glass")], 0);
-    assert_eq!(m.states[state("stone")].quads.len(), 6);
-    assert!(m.states[state("air")].quads.is_empty());
-    assert_eq!(m.states[state("water")].fluid, Some((Fluid::Water, 0)));
-    let glass = m.states[state("glass")].quads[0].sprite as usize;
-    assert_eq!(m.atlas.layers[glass], Layer::Cutout);
-    // Bottom half-slab occludes only downwards.
-    let slab = BlockState::from_name("oak_slab", &[("type", "bottom")])
-        .unwrap()
-        .0 as usize;
-    assert_eq!(m.occludes[slab], Dir::Down.bit());
+    assert_eq!(m.states[state("stone")].first_quads().count(), 6);
+    assert_eq!(m.states[state("air")].first_quads().count(), 0);
+    // Render layers from ItemBlockRenderTypes.
+    assert_eq!(m.layers[state("stone")], Layer::Solid);
+    assert_eq!(m.layers[state("glass")], Layer::Cutout);
+    assert_eq!(m.layers[state("oak_leaves")], Layer::CutoutMipped);
+    assert_eq!(m.layers[state("ice")], Layer::Translucent);
+    // The grass block's top comes in four random rotations, picked per position.
+    let grass = &m.states[state("grass_block")];
+    assert_eq!((grass.parts.len(), grass.parts[0].len()), (1, 4));
+    assert!(m.states[state("oak_stairs")].ao);
+    // Flowing water and lava keep their 32x32 frames (2x2 atlas cells).
+    assert_eq!(m.atlas.sprites[m.water_sprites[1] as usize].span, 2);
+    assert_eq!(m.atlas.sprites[m.water_sprites[0] as usize].span, 1);
 
     // Mesh every section of the captured chunk (neighbours absent, so borders are drawn).
     let body = std::fs::read(concat!(
@@ -61,7 +57,10 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     .unwrap();
     let mut world = World::new(WorldShape::OVERWORLD, 8);
     world.load_chunk(&body).unwrap();
-    let colors = m.biome_colors(&vec![BiomeClimate::default(); 64]);
+    let env = MeshEnv {
+        colors: m.biome_colors(&vec![BiomeClimate::default(); 64]),
+        ..MeshEnv::default()
+    };
     let t = Instant::now();
     let mut quads = [0usize; 3];
     let mut faces = [0usize; 2];
@@ -71,7 +70,7 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
             continue;
         }
         let n = world.neighborhood(5, sy, -2).unwrap();
-        let mesh = mesher::mesh_section(&m, &n, &colors, (5, sy, -2));
+        let mesh = mesher::mesh_section(&m, &n, &env, (5, sy, -2));
         for (q, l) in quads.iter_mut().zip(&mesh.quads) {
             assert_eq!(l.len() % 4, 0);
             *q += l.len() / 4;
@@ -82,9 +81,9 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
         sections += 1;
     }
     let dt = t.elapsed();
-    let bytes = faces.iter().sum::<usize>() * 12 + quads.iter().sum::<usize>() * 64;
+    let bytes = faces.iter().sum::<usize>() * 20 + quads.iter().sum::<usize>() * 64;
     eprintln!(
-        "meshed {sections} sections in {dt:?}: merged faces solid {} cutout {}; other quads solid {} cutout {} translucent {}; {} KiB",
+        "meshed {sections} sections in {dt:?}: faces solid {} cutout {}; other quads solid {} cutout {} translucent {}; {} KiB",
         faces[0],
         faces[1],
         quads[0],
@@ -94,6 +93,55 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     );
     assert!(sections > 10);
     assert!(faces[0] > 1000, "terrain has solid faces");
+}
+
+/// Smooth lighting: a stone floor in full daylight with one stone block on it. The floor's
+/// top faces next to the block get darker corners where they touch it, like vanilla's AO.
+#[test]
+fn ambient_occlusion_darkens_corners_next_to_blocks() {
+    let Some(m) = models() else { return };
+    let stone = BlockState::from_name("stone", &[]).unwrap().0;
+    let mut n = Neighborhood {
+        blocks: vec![0; N * N * N],
+        sky: vec![15; N * N * N],
+        block_light: vec![0; N * N * N],
+        biomes: vec![0; BQ * BQ * BQ],
+    };
+    let b = BORDER as i32;
+    let at = |x: i32, y: i32, z: i32| {
+        ((((y + b) as usize) * N + (z + b) as usize) * N) + (x + b) as usize
+    };
+    for z in -b..16 + b {
+        for x in -b..16 + b {
+            n.blocks[at(x, 0, z)] = stone;
+            n.sky[at(x, 0, z)] = 0;
+        }
+    }
+    n.blocks[at(8, 1, 8)] = stone;
+    n.sky[at(8, 1, 8)] = 0;
+    let env = MeshEnv {
+        colors: m.biome_colors(&[BiomeClimate::default()]),
+        ..MeshEnv::default()
+    };
+    let mesh = mesher::mesh_section(&m, &n, &env, (0, 0, 0));
+    // The floor top at (7, 0, 8), west of the block: its east corners (x = 8) touch the block.
+    // Up faces list corners as (x, z) = (0, 0), (0, 1), (1, 1), (1, 0).
+    let up = 1 << 20;
+    let face = mesh.faces[0]
+        .iter()
+        .find(|f| f.0[0] & 0xFFFFFF == 7 | 8 << 8 | up)
+        .expect("the floor face next to the block is a single face");
+    let bright = face.0[3].to_le_bytes();
+    assert!(
+        bright[2] < bright[0] && bright[3] < bright[1],
+        "corner brightness {bright:?}"
+    );
+    // Every full face, rotated stone variants included, is a 20-byte face record, not a quad.
+    assert!(
+        mesh.quads[0].is_empty(),
+        "{} solid quads",
+        mesh.quads[0].len() / 4
+    );
 }
 
 #[test]

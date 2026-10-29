@@ -16,7 +16,7 @@ use std::collections::HashMap;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Bytes per merged-face record and per other quad (4 vertices × 16 bytes).
-const FACE_BYTES: u64 = 12;
+const FACE_BYTES: u64 = 20;
 const QUAD_BYTES: u64 = 64;
 
 /// Camera and fog for one frame. `view_proj` is camera-relative (camera at the origin).
@@ -27,10 +27,15 @@ pub struct WorldFrame {
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// New lightmap pixels (16x16 RGBA, block light along x, sky light along y), if changed.
+    pub lightmap: Option<Vec<u8>>,
     /// Boxes to outline (the targeted block), camera-relative: min x, y, z, max x, y, z.
     pub outline: Vec<[f32; 6]>,
     /// Entity triangles this frame, grouped by texture (see `Renderer::upload_entity_texture`).
     pub entities: Vec<EntityBatch>,
+    /// The overworld sky, drawn behind everything (none in the Nether).
+    pub sky: Option<crate::SkyFrame>,
+    pub clouds: Option<crate::CloudFrame>,
 }
 
 /// Triangles sharing one entity texture: `mc_mesh::entity::EntityVertex` as bytes (24 each:
@@ -260,8 +265,11 @@ pub(crate) struct WorldRenderer {
     index: wgpu::Buffer,
     index_quads: u32,
     depth: Option<(wgpu::TextureView, u32, u32)>,
-    cell_uv: f32,
+    /// Atlas cell size in normalised coordinates (width, height).
+    cell_uv: [f32; 2],
     atlas_cols: f32,
+    atlas: wgpu::Texture,
+    lightmap: wgpu::Texture,
     pub stats: WorldStats,
 }
 
@@ -279,14 +287,16 @@ const SHADER: &str = r#"
 struct U {
     view_proj: mat4x4<f32>,
     fog_color: vec4<f32>,
-    // fog start, fog end, atlas cell size, atlas columns
+    // fog start, fog end, atlas cell width (normalised), atlas columns
     params: vec4<f32>,
-    // viewport width and height in pixels, outline width in pixels, unused
+    // viewport width and height in pixels, outline width in pixels, atlas cell height
     screen: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var lightmap: texture_2d<f32>;
+@group(0) @binding(4) var lightmap_samp: sampler;
 
 struct Section {
     offset: vec4<f32>,
@@ -295,45 +305,52 @@ struct Section {
 
 struct VO {
     @builtin(position) pos: vec4<f32>,
+    // Texture coordinates in cells from the sprite's corner.
     @location(0) uv: vec2<f32>,
+    // The sprite's top-left corner in the atlas.
     @location(1) tile: vec2<f32>,
     @location(2) color: vec4<f32>,
+    // Fog distance (vanilla's cylindrical shape for terrain).
     @location(3) dist: f32,
+    // x: repeat within one cell (merged faces), y: sprite size in cells, z: 1 = no mipmaps,
+    // w: texture transform (mesher::uv_transform).
+    @location(4) @interpolate(flat) flags: vec4<f32>,
 };
 
-// Same as mc_mesh::mesher::brightness.
-fn brightness(level: u32) -> f32 {
-    let f = f32(min(level, 15u)) / 15.0;
-    let b = f / (4.0 - 3.0 * f) * 0.96 + 0.04;
-    let inv = 1.0 - b;
-    let boosted = 1.0 - inv * inv * inv * inv;
-    return clamp(mix(b, boosted, 0.5), 0.0, 1.0);
+// minecraft_sample_lightmap: the 16x16 lightmap, filtered, at (block, sky) / 256.
+fn lightmap_color(block: u32, sky: u32) -> vec3<f32> {
+    let uv = clamp(vec2<f32>(f32(block), f32(sky)) / 256.0, vec2<f32>(0.5 / 16.0), vec2<f32>(15.5 / 16.0));
+    return textureSampleLevel(lightmap, lightmap_samp, uv, 0.0).rgb;
 }
 
-fn finish(local: vec3<f32>, uv: vec2<f32>, cell: u32, rgb: vec3<f32>, light: u32) -> VO {
+fn finish(local: vec3<f32>, uv: vec2<f32>, cell: u32, rgb: vec3<f32>, block: u32, sky: u32, flags: vec4<f32>) -> VO {
     let world = local + section.offset.xyz;
     let cols = u32(u.params.w);
     var o: VO;
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
     o.uv = uv;
-    o.tile = vec2<f32>(f32(cell % cols), f32(cell / cols)) * u.params.z;
-    o.color = vec4<f32>(rgb * brightness(max(light >> 4u, light & 15u)), 1.0);
-    o.dist = length(world);
+    o.tile = vec2<f32>(f32(cell % cols) * u.params.z, f32(cell / cols) * u.screen.w);
+    o.color = vec4<f32>(rgb * lightmap_color(block, sky), 1.0);
+    // fog_distance with FogShape.CYLINDER.
+    o.dist = max(length(world.xz), abs(world.y));
+    o.flags = flags;
     return o;
 }
 
 // Other quads: mc_mesh::QuadVertex.
 @vertex
-fn vs_quad(@location(0) p: vec4<u32>, @location(1) uv: vec2<u32>, @location(2) c: vec4<u32>) -> VO {
+fn vs_quad(@location(0) p: vec4<u32>, @location(1) tex: u32, @location(2) c: vec4<f32>) -> VO {
     let local = vec3<f32>(f32(p.x), f32(p.y), f32(p.z)) / 256.0 - vec3<f32>(8.0);
-    let rgb = vec3<f32>(f32(c.x), f32(c.y), f32(c.z)) / 255.0;
-    return finish(local, vec2<f32>(f32(uv.x), f32(uv.y)) / 256.0, p.w, rgb, c.w);
+    let span = f32((tex >> 30u) + 1u);
+    let uv = vec2<f32>(f32((tex >> 12u) & 511u), f32((tex >> 21u) & 511u)) / 256.0 * span;
+    let flags = vec4<f32>(0.0, span, select(0.0, 1.0, c.a < 0.5), 0.0);
+    return finish(local, uv, tex & 4095u, c.rgb, p.w & 255u, p.w >> 8u, flags);
 }
 
 // Merged faces: mc_mesh::FaceQuad, one instance each, six vertices. Mirrors
 // mc_mesh::mesher::expand_face.
 @vertex
-fn vs_face(@builtin(vertex_index) vi: u32, @location(0) f: vec3<u32>) -> VO {
+fn vs_face(@builtin(vertex_index) vi: u32, @location(0) f: vec4<u32>, @location(1) f4: u32) -> VO {
     let w0 = f.x;
     let dir = (w0 >> 20u) & 7u;
     // Per direction (down, up, north, south, west, east): face axis, corner table
@@ -363,19 +380,48 @@ fn vs_face(@builtin(vertex_index) vi: u32, @location(0) f: vec3<u32>) -> VO {
     let va = vaxis[dir];
     let tu = select(p[ua] - lo[ua], hi[ua] - p[ua], uflip[dir]);
     let tv = select(p[va] - lo[va], hi[va] - p[va], vflip[dir]);
-    let rgb = vec3<f32>(f32((f.y >> 16u) & 255u), f32((f.y >> 8u) & 255u), f32(f.y & 255u)) / 255.0;
-    return finish(p, vec2<f32>(tu, tv), f.z, rgb, w0 >> 24u);
+    // This corner's brightness and light (sky / 4 | block / 4 << 6).
+    let bright = f32((f.w >> (8u * corner)) & 255u) / 255.0;
+    var lights = array<u32, 4>((f.z >> 12u) & 4095u, (f.z >> 24u) | ((f4 & 15u) << 8u), (f4 >> 4u) & 4095u, (f4 >> 16u) & 4095u);
+    let light = lights[corner];
+    let tint = vec3<f32>(f32((f.y >> 16u) & 255u), f32((f.y >> 8u) & 255u), f32(f.y & 255u)) / 255.0;
+    let flags = vec4<f32>(1.0, 1.0, f32((w0 >> 23u) & 1u), f32((w0 >> 24u) & 7u));
+    return finish(p, vec2<f32>(tu, tv), f.z & 4095u, tint * bright, ((light >> 6u) & 63u) * 4u, (light & 63u) * 4u, flags);
+}
+
+// The block atlas: nearest texels, linear between mipmap levels (vanilla's
+// GL_NEAREST_MIPMAP_LINEAR). Coordinates stay inside the sprite, so merged faces can repeat
+// it and mipmaps never bleed into neighbours; the level comes from the unwrapped coordinates.
+// mesher::uv_transform: mirror u, then quarter turns.
+fn uv_transform(t: u32, uv: vec2<f32>) -> vec2<f32> {
+    var c = uv;
+    if ((t & 4u) != 0u) {
+        c.x = 1.0 - c.x;
+    }
+    for (var k = 0u; k < (t & 3u); k++) {
+        c = vec2<f32>(1.0 - c.y, c.x);
+    }
+    return c;
 }
 
 fn sample(i: VO) -> vec4<f32> {
-    // Repeat within the sprite's cell (greedy-merged faces span several tiles).
-    let t = clamp(fract(i.uv), vec2<f32>(0.001), vec2<f32>(0.999));
-    return textureSampleLevel(atlas, samp, i.tile + t * u.params.z, 0.0) * i.color;
+    let cell = vec2<f32>(u.params.z, u.screen.w);
+    let smooth_uv = i.tile + i.uv * cell;
+    let grad = select(1.0, 0.0, i.flags.z > 0.5);
+    let dx = dpdx(smooth_uv) * grad;
+    let dy = dpdy(smooth_uv) * grad;
+    let t = uv_transform(u32(i.flags.w), select(i.uv, fract(i.uv), i.flags.x > 0.5));
+    let inside = clamp(t, vec2<f32>(0.0005), vec2<f32>(i.flags.y - 0.0005));
+    return textureSampleGrad(atlas, samp, i.tile + inside * cell, dx, dy) * i.color;
 }
 
+// linear_fog: smoothstep between start and end.
 fn fog(c: vec3<f32>, dist: f32) -> vec3<f32> {
-    let f = clamp((dist - u.params.x) / max(u.params.y - u.params.x, 0.001), 0.0, 1.0);
-    return mix(c, u.fog_color.rgb, f);
+    if (dist <= u.params.x) {
+        return c;
+    }
+    let f = select(1.0, smoothstep(u.params.x, u.params.y, dist), dist < u.params.y);
+    return mix(c, u.fog_color.rgb, f * u.fog_color.a);
 }
 
 @fragment
@@ -384,10 +430,11 @@ fn fs_solid(i: VO) -> @location(0) vec4<f32> {
     return vec4<f32>(fog(c.rgb, i.dist), 1.0);
 }
 
+// rendertype_cutout_mipped discards below 0.5 alpha, rendertype_cutout (no mipmaps) below 0.1.
 @fragment
 fn fs_cutout(i: VO) -> @location(0) vec4<f32> {
     let c = sample(i);
-    if (c.a < 0.5) {
+    if (c.a < select(0.5, 0.1, i.flags.z > 0.5)) {
         discard;
     }
     return vec4<f32>(fog(c.rgb, i.dist), 1.0);
@@ -435,11 +482,12 @@ fn fs_line() -> @location(0) vec4<f32> {
 "#;
 
 impl WorldRenderer {
+    /// `atlas` holds the block atlas at every mipmap level (RGBA8), level 0 first.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
-        atlas: (u32, u32, &[u8]),
+        atlas: &[(u32, u32, &[u8])],
         cell_px: u32,
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -475,6 +523,22 @@ impl WorldRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let offsets_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -490,9 +554,42 @@ impl WorldRenderer {
                 count: None,
             }],
         });
-        let tex = crate::gui::create_texture(device, queue, atlas.0, atlas.1, atlas.2);
-        let view = tex.create_view(&Default::default());
-        let sampler = nearest_sampler(device, wgpu::AddressMode::ClampToEdge);
+        let atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("block atlas"),
+            size: wgpu::Extent3d {
+                width: atlas[0].0,
+                height: atlas[0].1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: atlas.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, &(w, h, rgba)) in atlas.iter().enumerate() {
+            write_region(queue, &atlas_tex, level as u32, 0, 0, w, h, rgba);
+        }
+        let view = atlas_tex.create_view(&Default::default());
+        // Vanilla's block atlas: GL_NEAREST_MIPMAP_LINEAR, nearest magnification.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("block atlas"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        // The lightmap: 16x16 with linear filtering (LightTexture.turnOnLightLayer), full
+        // bright until the first update.
+        let lightmap = crate::gui::create_texture(device, queue, 16, 16, &[255; 16 * 16 * 4]);
+        let lightmap_view = lightmap.create_view(&Default::default());
+        let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("lightmap"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("world uniform"),
             size: 112,
@@ -515,6 +612,14 @@ impl WorldRenderer {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -525,12 +630,12 @@ impl WorldRenderer {
         let quad_layout = [wgpu::VertexBufferLayout {
             array_stride: QUAD_BYTES / 4,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Uint16x2, 2 => Uint8x4],
+            attributes: &wgpu::vertex_attr_array![0 => Uint16x4, 1 => Uint32, 2 => Unorm8x4],
         }];
         let face_layout = [wgpu::VertexBufferLayout {
             array_stride: FACE_BYTES,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Uint32x4, 1 => Uint32],
         }];
         let make = |vs: &str,
                     buffers: &[wgpu::VertexBufferLayout],
@@ -574,35 +679,23 @@ impl WorldRenderer {
                 cache: None,
             })
         };
-        // Cutout geometry (plants, leaves) is often single-sided in models; draw both sides.
+        // Vanilla culls back faces in every terrain layer; models seen from both sides (plants,
+        // fluid surfaces) carry both faces.
+        let back = Some(wgpu::Face::Back);
         let face_pipelines = [
-            make(
-                "vs_face",
-                &face_layout,
-                "fs_solid",
-                None,
-                true,
-                Some(wgpu::Face::Back),
-            ),
-            make("vs_face", &face_layout, "fs_cutout", None, true, None),
+            make("vs_face", &face_layout, "fs_solid", None, true, back),
+            make("vs_face", &face_layout, "fs_cutout", None, true, back),
         ];
         let quad_pipelines = [
-            make(
-                "vs_quad",
-                &quad_layout,
-                "fs_solid",
-                None,
-                true,
-                Some(wgpu::Face::Back),
-            ),
-            make("vs_quad", &quad_layout, "fs_cutout", None, true, None),
+            make("vs_quad", &quad_layout, "fs_solid", None, true, back),
+            make("vs_quad", &quad_layout, "fs_cutout", None, true, back),
             make(
                 "vs_quad",
                 &quad_layout,
                 "fs_translucent",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
                 false,
-                None,
+                back,
             ),
         ];
         let line_layout = [wgpu::VertexBufferLayout {
@@ -723,10 +816,30 @@ impl WorldRenderer {
             index,
             index_quads,
             depth: None,
-            cell_uv: cell_px as f32 / atlas.0 as f32,
-            atlas_cols: (atlas.0 / cell_px) as f32,
+            cell_uv: [
+                cell_px as f32 / atlas[0].0 as f32,
+                cell_px as f32 / atlas[0].1 as f32,
+            ],
+            atlas_cols: (atlas[0].0 / cell_px) as f32,
+            atlas: atlas_tex,
+            lightmap,
             stats: WorldStats::default(),
         }
+    }
+
+    /// Replace a rectangle of the block atlas at one mipmap level (animated sprites).
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_atlas(
+        &self,
+        queue: &wgpu::Queue,
+        level: u32,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) {
+        write_region(queue, &self.atlas, level, x, y, w, h, rgba);
     }
 
     /// Upload an entity texture; the id goes in `EntityBatch::texture`.
@@ -874,9 +987,17 @@ impl WorldRenderer {
         let mut u = Vec::with_capacity(24);
         u.extend(f.view_proj.iter().flatten());
         u.extend([f.fog_color[0], f.fog_color[1], f.fog_color[2], 1.0]);
-        u.extend([f.fog_start, f.fog_end, self.cell_uv, self.atlas_cols]);
+        u.extend([f.fog_start, f.fog_end, self.cell_uv[0], self.atlas_cols]);
         // Vanilla's outline width: 2.5 px, scaled up past 1920 px wide.
-        u.extend([w as f32, h as f32, (w as f32 / 1920.0 * 2.5).max(2.5), 0.0]);
+        u.extend([
+            w as f32,
+            h as f32,
+            (w as f32 / 1920.0 * 2.5).max(2.5),
+            self.cell_uv[1],
+        ]);
+        if let Some(l) = &f.lightmap {
+            write_region(queue, &self.lightmap, 0, 0, 0, 16, 16, l);
+        }
         queue.write_buffer(&self.uniform, 0, &f32s_to_bytes(&u));
 
         let planes = frustum_planes(&f.view_proj);
@@ -1038,6 +1159,38 @@ impl WorldRenderer {
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_region(
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    level: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) {
+    queue.write_texture(
+        wgpu::ImageCopyTexture {
+            texture: tex,
+            mip_level: level,
+            origin: wgpu::Origin3d { x, y, z: 0 },
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * w),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 fn quad_indices(device: &wgpu::Device, quads: u32) -> (wgpu::Buffer, u32) {
