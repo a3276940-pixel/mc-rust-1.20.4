@@ -301,6 +301,11 @@ fn light_at(world: &World, lightmap: &[u8], feet: [f64; 3], eye_height: f32) -> 
             c.block_light((x & 15) as usize, y, (z & 15) as usize),
         )
     });
+    lightmap_color(lightmap, sky, block)
+}
+
+/// A lightmap colour for sky and block light levels, sampled like the shaders do.
+pub fn lightmap_color(lightmap: &[u8], sky: u8, block: u8) -> [f32; 3] {
     let texel = |s: usize, b: usize| -> [f32; 3] {
         let o = (s * 16 + b) * 4;
         lightmap.get(o..o + 3).map_or([1.0; 3], |p| {
@@ -338,7 +343,7 @@ fn light_at(world: &World, lightmap: &[u8], feet: [f64; 3], eye_height: f32) -> 
 
 /// Frustum planes (a, b, c, d), inside where a*x + b*y + c*z + d >= 0, of a column-major
 /// view-projection (left, right, bottom, top, near).
-fn frustum_planes(m: &[[f32; 4]; 4]) -> [[f32; 4]; 5] {
+pub fn frustum_planes(m: &[[f32; 4]; 4]) -> [[f32; 4]; 5] {
     let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]];
     let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
     let add = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] + b[i]);
@@ -346,7 +351,7 @@ fn frustum_planes(m: &[[f32; 4]; 4]) -> [[f32; 4]; 5] {
     [add(r3, r0), sub(r3, r0), add(r3, r1), sub(r3, r1), r2]
 }
 
-fn aabb_visible(planes: &[[f32; 4]; 5], lo: [f32; 3], hi: [f32; 3]) -> bool {
+pub fn aabb_visible(planes: &[[f32; 4]; 5], lo: [f32; 3], hi: [f32; 3]) -> bool {
     planes.iter().all(|p| {
         let c: [f32; 3] = std::array::from_fn(|a| if p[a] >= 0.0 { hi[a] } else { lo[a] });
         p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] >= 0.0

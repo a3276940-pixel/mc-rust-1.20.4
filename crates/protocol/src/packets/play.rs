@@ -946,7 +946,62 @@ impl Packet for SystemChat {
     }
 }
 
+/// Block Entity Data: a block entity's NBT (sign text, banner patterns, skull owner).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockEntityData {
+    pub pos: BlockPos,
+    /// `minecraft:block_entity_type` registry id.
+    pub kind: i32,
+    pub data: Option<Nbt>,
+}
+
+impl Packet for BlockEntityData {
+    const ID: i32 = 0x07;
+    fn encode(&self, w: &mut Writer) {
+        w.position_packed(self.pos).varint(self.kind);
+        nbt::write_network(&mut w.buf, self.data.as_ref());
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(BlockEntityData {
+            pos: r.position_packed()?,
+            kind: r.varint()?,
+            data: nbt::read_network(r)?,
+        })
+    }
+}
+
+/// Block Action (`ClientboundBlockEventPacket`): chest lids, shulker boxes, bells, note
+/// blocks, pistons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockAction {
+    pub pos: BlockPos,
+    pub action: u8,
+    pub param: u8,
+    /// Block registry id.
+    pub block: i32,
+}
+
+impl Packet for BlockAction {
+    const ID: i32 = 0x08;
+    fn encode(&self, w: &mut Writer) {
+        w.position_packed(self.pos)
+            .u8(self.action)
+            .u8(self.param)
+            .varint(self.block);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(BlockAction {
+            pos: r.position_packed()?,
+            action: r.u8()?,
+            param: r.u8()?,
+            block: r.varint()?,
+        })
+    }
+}
+
 packet_enum!(Clientbound {
+    BlockEntityData(BlockEntityData),
+    BlockAction(BlockAction),
     BundleDelimiter(BundleDelimiter),
     ChunkBatchFinished(ChunkBatchFinished),
     ChunkBatchStart(ChunkBatchStart),
@@ -1478,6 +1533,17 @@ mod tests {
         });
         round_trip(CKeepAlive(123));
         round_trip(BlockChangedAck(12));
+        round_trip(BlockAction {
+            pos: BlockPos { x: -5, y: 70, z: 9 },
+            action: 1,
+            param: 1,
+            block: 187,
+        });
+        round_trip(BlockEntityData {
+            pos: BlockPos { x: 1, y: -60, z: 2 },
+            kind: 7,
+            data: None,
+        });
         let stone = Some(Slot {
             item: 1,
             count: 64,

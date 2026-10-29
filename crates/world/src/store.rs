@@ -1,8 +1,9 @@
 //! Loaded chunks for the current dimension, with block/light updates and distance-based unloading.
 
-use crate::chunk::{Chunk, LightData, WorldShape};
+use crate::chunk::{BlockEntity, Chunk, LightData, WorldShape};
 use crate::registry::BlockState;
 use mc_protocol::codec::{BlockPos, Reader, Result};
+use mc_protocol::nbt::Nbt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -212,6 +213,33 @@ impl World {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Block Entity Data: replace the NBT of the block entity at a position (creating the
+    /// entry if the block change that made it hasn't been seen).
+    pub fn set_block_entity_data(&mut self, x: i32, y: i32, z: i32, kind: i32, data: Option<Nbt>) {
+        let Some(c) = self.chunks.get_mut(&(x >> 4, z >> 4)) else {
+            return;
+        };
+        let c = Arc::make_mut(c);
+        let (bx, by, bz) = ((x & 15) as u8, y as i16, (z & 15) as u8);
+        match c
+            .block_entities
+            .iter_mut()
+            .find(|b| (b.x, b.y, b.z) == (bx, by, bz))
+        {
+            Some(b) => {
+                b.kind = kind;
+                b.data = data;
+            }
+            None => c.block_entities.push(BlockEntity {
+                x: bx,
+                y: by,
+                z: bz,
+                kind,
+                data,
+            }),
         }
     }
 

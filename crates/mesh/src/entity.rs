@@ -345,10 +345,22 @@ fn layers() -> &'static [Layer] {
     })
 }
 
+/// A model layer by its `ModelLayerLocation` (`minecraft:chest#main`).
+pub(crate) fn layer(name: &str) -> Option<&'static Layer> {
+    layers().iter().find(|l| l.name == name)
+}
+
+impl Part {
+    /// A direct child part by name.
+    pub(crate) fn child(&self, name: &str) -> Option<&Part> {
+        self.children.iter().find(|c| c.name == name)
+    }
+}
+
 /// The model for an entity type, if this client draws it.
 pub fn model(kind: &str) -> Option<EntityModel> {
     let &(_, layer, texture, scale) = TABLE.iter().find(|t| t.0 == kind)?;
-    let layer = layers().iter().find(|l| l.name == layer)?;
+    let layer = self::layer(layer)?;
     Some(EntityModel {
         layer,
         texture,
@@ -403,9 +415,9 @@ pub struct Pose {
     pub light: [f32; 3],
 }
 
-type M4 = [[f32; 4]; 4];
+pub(crate) type M4 = [[f32; 4]; 4];
 
-fn mul(a: &M4, b: &M4) -> M4 {
+pub(crate) fn mul(a: &M4, b: &M4) -> M4 {
     let mut o = [[0.0; 4]; 4];
     for (r, row) in o.iter_mut().enumerate() {
         for (c, v) in row.iter_mut().enumerate() {
@@ -415,7 +427,7 @@ fn mul(a: &M4, b: &M4) -> M4 {
     o
 }
 
-fn translate(x: f32, y: f32, z: f32) -> M4 {
+pub(crate) fn translate(x: f32, y: f32, z: f32) -> M4 {
     [
         [1.0, 0.0, 0.0, x],
         [0.0, 1.0, 0.0, y],
@@ -424,7 +436,7 @@ fn translate(x: f32, y: f32, z: f32) -> M4 {
     ]
 }
 
-fn scale(x: f32, y: f32, z: f32) -> M4 {
+pub(crate) fn scale(x: f32, y: f32, z: f32) -> M4 {
     [
         [x, 0.0, 0.0, 0.0],
         [0.0, y, 0.0, 0.0],
@@ -433,7 +445,7 @@ fn scale(x: f32, y: f32, z: f32) -> M4 {
     ]
 }
 
-fn rot_x(a: f32) -> M4 {
+pub(crate) fn rot_x(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
     [
         [1.0, 0.0, 0.0, 0.0],
@@ -443,7 +455,7 @@ fn rot_x(a: f32) -> M4 {
     ]
 }
 
-fn rot_y(a: f32) -> M4 {
+pub(crate) fn rot_y(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
     [
         [c, 0.0, s, 0.0],
@@ -453,7 +465,7 @@ fn rot_y(a: f32) -> M4 {
     ]
 }
 
-fn rot_z(a: f32) -> M4 {
+pub(crate) fn rot_z(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
     [
         [c, -s, 0.0, 0.0],
@@ -538,12 +550,46 @@ pub fn emit(model: &EntityModel, pose: &Pose, out: &mut Vec<EntityVertex>) {
     m = mul(&m, &rot_y((180.0 - pose.body_yaw).to_radians()));
     m = mul(&m, &scale(-model.scale, -model.scale, model.scale));
     m = mul(&m, &translate(0.0, -1.501, 0.0));
-    part(&model.layer.root, model.anim, pose, &m, out);
+    let light = pose.light;
+    emit_part(
+        &model.layer.root,
+        &m,
+        light,
+        &mut |name| PartPose {
+            rot: animate(model.anim, name, pose),
+            ..Default::default()
+        },
+        out,
+    );
 }
 
-fn part(p: &Part, anim: Anim, pose: &Pose, parent: &M4, out: &mut Vec<EntityVertex>) {
+/// What a renderer changes on a part before drawing it (`ModelPart` fields set in code).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PartPose {
+    /// Pivot in model pixels, replacing the layer's.
+    pub pos: Option<[f32; 3]>,
+    /// xRot, yRot, zRot in radians, replacing the layer's.
+    pub rot: Option<[f32; 3]>,
+    /// `visible = false`: skip the part and its children.
+    pub hidden: bool,
+}
+
+/// `ModelPart.render`: the part's boxes and its children under `parent`, coloured by `color`
+/// (lightmap colour times any tint) and vanilla's entity shading.
+pub(crate) fn emit_part(
+    p: &Part,
+    parent: &M4,
+    color: [f32; 3],
+    pose_of: &mut dyn FnMut(&str) -> PartPose,
+    out: &mut Vec<EntityVertex>,
+) {
+    let over = pose_of(&p.name);
+    if over.hidden {
+        return;
+    }
     let [x, y, z, rx, ry, rz] = p.pose;
-    let [rx, ry, rz] = animate(anim, &p.name, pose).unwrap_or([rx, ry, rz]);
+    let [x, y, z] = over.pos.unwrap_or([x, y, z]);
+    let [rx, ry, rz] = over.rot.unwrap_or([rx, ry, rz]);
     // ModelPart.translateAndRotate: translate by the pivot (pixels / 16), rotate Z * Y * X.
     let mut m = mul(parent, &translate(x / 16.0, y / 16.0, z / 16.0));
     m = mul(&m, &rot_z(rz));
@@ -553,9 +599,7 @@ fn part(p: &Part, anim: Anim, pose: &Pose, parent: &M4, out: &mut Vec<EntityVert
         let n = apply(&m, poly.normal, 0.0);
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
         let k = shade([n[0] / len, n[1] / len, n[2] / len]);
-        let c = pose
-            .light
-            .map(|l| (k * l * 255.0).round().clamp(0.0, 255.0) as u8);
+        let c = color.map(|l| (k * l * 255.0).round().clamp(0.0, 255.0) as u8);
         let v: [EntityVertex; 4] = std::array::from_fn(|i| {
             let q = poly.v[i];
             EntityVertex {
@@ -567,7 +611,7 @@ fn part(p: &Part, anim: Anim, pose: &Pose, parent: &M4, out: &mut Vec<EntityVert
         out.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
     }
     for c in &p.children {
-        part(c, anim, pose, &m, out);
+        emit_part(c, &m, color, pose_of, out);
     }
 }
 

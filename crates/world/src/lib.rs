@@ -10,7 +10,7 @@ pub mod physics;
 pub mod registry;
 pub mod store;
 
-pub use chunk::{Chunk, WorldShape};
+pub use chunk::{has_block_entity, BlockEntity, Chunk, WorldShape};
 pub use codec_info::{BiomeClimate, DimensionRender, RegistryInfo};
 pub use registry::BlockState;
 pub use store::{ChunkArea, Neighborhood, World};

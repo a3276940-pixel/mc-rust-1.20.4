@@ -23,6 +23,7 @@ with `javap`, not an imitation of how it looks.
 | Fog inside fluids | `FogRenderer` for water (biome water fog colour faded over 5 s, the eyes adjusting over 30 s, closer in swamps), lava and powder snow; the Nether's thick fog; the moving water overlay on screen. | Underwater screenshots. |
 | Weather | `renderSnowAndRain`: sheets per column from the motion-blocking heightmap (checked against the server's for a whole chunk), rain or snow by `Biome.getTemperature` with height and frozen-ocean noise, vanilla's light boost for snow. | Rain screenshot; heightmap and noise tests. |
 | Vignette | `Gui.renderVignette`: edges darkened by how dark it is at the eyes, eased slowly. | Screenshot. |
+| Block entities | The `BlockEntityRenderer`s for chests (single, double, trapped, ender, the Christmas texture on 24–26 December), beds, signs and hanging signs, shulker boxes, banners with their tinted pattern layers and wave, skulls and heads (dragon jaw, piglin ears), bells, decorated pots with sherds, conduit shells, lectern books and enchanting table books. Chest and shulker lids open on the server's block events (`ChestLidController`, eased with `1 - (1 - o)^3`); bells swing when rung; enchanting table books turn to and open for the nearest player within 3 blocks. Drawn within 64 blocks and in the frustum, lit from the lightmap at the block (double chests share the brighter half). | Unit tests on chest, bed, sign and banner placement against the blocks' shapes; screenshot of all of them on a test platform. |
 | Swamp grass | `BIOME_INFO_NOISE` decides between the swamp's two greens per column. | Noise tests (Java's `Random` reproduced exactly). |
 
 ## Faster than vanilla's approach (measured)
@@ -48,8 +49,9 @@ the title screen alone measures 2.0 ms of it.
 - Lightning flashes, rain splashes and sounds.
 - The End's sky box.
 - Translucent faces aren't sorted back to front within a section (vanilla resorts them).
-- View bobbing, the hand and held item, the vignette, entity shadows.
-- Block entities (chests, signs, beds, banners) are still invisible.
+- View bobbing, the hand and held item, entity shadows.
+- Sign text; the active conduit's cage, eye and wind; decorated pot wobble; the enchanting
+  table's page flips use their own random numbers, not vanilla's.
 
 ## Decisions
 

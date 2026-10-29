@@ -130,6 +130,10 @@ pub enum Event {
     EntityMoved(play::MoveEntity),
     EntityTeleported(play::TeleportEntity),
     EntityHeadTurned(play::RotateHead),
+    /// A block entity's NBT from the server (sign text, banner patterns, skull owner).
+    BlockEntityData(play::BlockEntityData),
+    /// A block event: chest lids, shulker boxes and bells animate on these.
+    BlockAction(play::BlockAction),
     /// Full Chunk Data and Update Light body (including the x/z header), for the world module.
     ChunkLoaded {
         x: i32,
@@ -818,6 +822,8 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         | C::MoveEntityRot(play::MoveEntityRot(m)) => ctx.emit(Event::EntityMoved(m)),
         C::TeleportEntity(t) => ctx.emit(Event::EntityTeleported(t)),
         C::RotateHead(h) => ctx.emit(Event::EntityHeadTurned(h)),
+        C::BlockEntityData(d) => ctx.emit(Event::BlockEntityData(d)),
+        C::BlockAction(a) => ctx.emit(Event::BlockAction(a)),
         C::GameEvent(_)
         | C::UpdateAttributes(_)
         | C::BlockChangedAck(_)

@@ -67,6 +67,32 @@ pub struct Chunk {
     pub motion_blocking: Vec<i32>,
 }
 
+/// Whether a block keeps a block entity the client draws (chests, beds, signs, banners, skulls,
+/// shulker boxes, bells, pots, conduits, enchanting tables, lecterns).
+pub fn has_block_entity(state: BlockState) -> bool {
+    static TABLE: std::sync::OnceLock<Vec<bool>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        registry::blocks()
+            .iter()
+            .map(|b| {
+                let n = b.name.trim_start_matches("minecraft:");
+                n.ends_with("chest")
+                    || n.ends_with("_bed")
+                    || n.ends_with("_sign")
+                    || n.ends_with("shulker_box")
+                    || n.ends_with("_banner")
+                    || n.ends_with("_skull")
+                    || (n.ends_with("_head") && n != "piston_head")
+                    || matches!(
+                        n,
+                        "bell" | "decorated_pot" | "conduit" | "enchanting_table" | "lectern"
+                    )
+            })
+            .collect()
+    });
+    table.get(state.block_id()).copied().unwrap_or(false)
+}
+
 /// `Heightmap.Types.MOTION_BLOCKING`: blocks motion or holds fluid.
 fn blocks_rain(s: BlockState) -> bool {
     s.has_flag(crate::physics::flags::BLOCKS_MOTION) || s.fluid().is_some()
@@ -257,6 +283,25 @@ impl Chunk {
     }
 
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: BlockState) {
+        // LevelChunk.setBlockState: a different block drops the old block entity, and blocks
+        // with one get a fresh, empty one (the server sends its data separately if needed).
+        let old = self.block(x, y, z);
+        if old.block_id() != state.block_id() {
+            let (bx, by, bz) = (x as u8, y as i16, z as u8);
+            if has_block_entity(old) {
+                self.block_entities
+                    .retain(|b| (b.x, b.y, b.z) != (bx, by, bz));
+            }
+            if has_block_entity(state) {
+                self.block_entities.push(BlockEntity {
+                    x: bx,
+                    y: by,
+                    z: bz,
+                    kind: -1,
+                    data: None,
+                });
+            }
+        }
         if !self.motion_blocking.is_empty() {
             let i = z * 16 + x;
             let h = self.motion_blocking[i];

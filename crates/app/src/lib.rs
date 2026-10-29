@@ -2,6 +2,7 @@
 //! menus drawn from the user's jar, the server list, and the connection flow.
 //! Platform front-ends feed `Input`s and call `frame`; they never see screens or sessions.
 
+mod block_entities;
 mod entities;
 mod env;
 pub mod gfx;
@@ -140,6 +141,7 @@ pub(crate) struct Game {
     selected_sent: u8,
     pub health: f32,
     pub entities: entities::Entities,
+    pub block_entities: block_entities::BlockEntities,
     /// Time of day and weather.
     pub env: env::Env,
     /// The hashed world seed from Login/Respawn (`BiomeManager` zoom).
@@ -765,14 +767,11 @@ impl App {
                             frame.outline = view::outline_boxes(&g.world, hit.pos, eye);
                         }
                     }
-                    let mut meshes: Vec<(String, Vec<u8>)> = Vec::new();
-                    g.entities.draw(
-                        &g.world,
-                        frame.lightmap.as_deref().unwrap_or(&[]),
-                        eye,
-                        k as f32,
-                        &frame.view_proj,
-                        |texture, verts| {
+                    let mut meshes: Vec<(String, bool, Vec<u8>)> = Vec::new();
+                    let mut add =
+                        |texture: &str,
+                         translucent: bool,
+                         verts: &[mc_mesh::entity::EntityVertex]| {
                             // SAFETY: EntityVertex is #[repr(C)] f32/u8 arrays (24 bytes) without padding.
                             let bytes = unsafe {
                                 std::slice::from_raw_parts(
@@ -780,11 +779,37 @@ impl App {
                                     std::mem::size_of_val(verts),
                                 )
                             };
-                            match meshes.iter_mut().find(|m| m.0 == texture) {
-                                Some(m) => m.1.extend_from_slice(bytes),
-                                None => meshes.push((texture.to_owned(), bytes.to_vec())),
+                            // Opaque batches merge by texture; blended ones keep their order
+                            // (banner patterns stack in the order they were added).
+                            let found = if translucent {
+                                meshes.last_mut().filter(|m| m.1 && m.0 == texture)
+                            } else {
+                                meshes.iter_mut().find(|m| !m.1 && m.0 == texture)
+                            };
+                            match found {
+                                Some(m) => m.2.extend_from_slice(bytes),
+                                None => {
+                                    meshes.push((texture.to_owned(), translucent, bytes.to_vec()))
+                                }
                             }
-                        },
+                        };
+                    let lightmap = frame.lightmap.as_deref().unwrap_or(&[]);
+                    g.entities.draw(
+                        &g.world,
+                        lightmap,
+                        eye,
+                        k as f32,
+                        &frame.view_proj,
+                        |texture, verts| add(texture, false, verts),
+                    );
+                    g.block_entities.draw(
+                        &g.world,
+                        lightmap,
+                        eye,
+                        g.env.game_time,
+                        k as f32,
+                        &frame.view_proj,
+                        &mut add,
                     );
                     entity_meshes = Some((frame, meshes));
                 }
@@ -792,7 +817,7 @@ impl App {
         }
         // Entity textures load on first sight (needs the renderer, so after the borrow of the game).
         if let Some((mut frame, meshes)) = entity_meshes {
-            for (path, vertices) in meshes {
+            for (path, translucent, vertices) in meshes {
                 let id = match self.entity_textures.get(&path) {
                     Some(id) => *id,
                     None => {
@@ -804,9 +829,11 @@ impl App {
                     }
                 };
                 if let Some(texture) = id {
-                    frame
-                        .entities
-                        .push(mc_render::EntityBatch { texture, vertices });
+                    frame.entities.push(mc_render::EntityBatch {
+                        texture,
+                        vertices,
+                        translucent,
+                    });
                 }
             }
             d.world = Some(frame);
@@ -917,6 +944,7 @@ impl App {
             selected_sent: 0,
             health: 20.0,
             entities: entities::Entities::default(),
+            block_entities: block_entities::BlockEntities::default(),
             env: env::Env::default(),
             pending_ticks: 0,
             hashed_seed: 0,
@@ -993,6 +1021,7 @@ impl App {
                     g.player = None;
                     g.interact.reset();
                     g.entities.clear();
+                    g.block_entities.clear();
                     g.dimension = dimension;
                     g.dimension_type = dimension_type.clone();
                     g.env = env::Env::default();
@@ -1026,6 +1055,7 @@ impl App {
                     g.player = None;
                     g.interact.reset();
                     g.entities.clear();
+                    g.block_entities.clear();
                     g.world.reset(
                         g.registry
                             .shape(&dimension_type)
@@ -1143,6 +1173,10 @@ impl App {
                 Event::EntityMoved(m) => g.entities.moved(&m),
                 Event::EntityTeleported(t) => g.entities.teleported(&t),
                 Event::EntityHeadTurned(h) => g.entities.head(&h),
+                Event::BlockEntityData(d) => g
+                    .world
+                    .set_block_entity_data(d.pos.x, d.pos.y, d.pos.z, d.kind, d.data),
+                Event::BlockAction(a) => g.block_entities.block_action(&g.world, &a),
                 Event::HeldSlot(slot) => {
                     if (0..9).contains(&slot) {
                         g.selected = slot as u8;
@@ -1313,6 +1347,16 @@ impl App {
                 }
             }
             g.entities.tick();
+            let players: Vec<[f64; 3]> = std::iter::once(p.pos)
+                .chain(
+                    g.entities
+                        .map
+                        .values()
+                        .filter(|e| e.kind == "player")
+                        .map(|e| e.pos),
+                )
+                .collect();
+            g.block_entities.tick(&g.world, p.pos, &players);
             g.env.tick();
             g.pending_ticks += 1;
             let out = p.tick(&input, &g.world);
