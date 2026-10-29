@@ -130,6 +130,14 @@ pub enum Event {
     EntityMoved(play::MoveEntity),
     EntityTeleported(play::TeleportEntity),
     EntityHeadTurned(play::RotateHead),
+    ExperienceOrbSpawned(play::SpawnExperienceOrb),
+    /// Another entity's velocity, in blocks per tick.
+    EntityVelocity {
+        id: i32,
+        velocity: [f64; 3],
+    },
+    /// Changed entity data values (dropped items' stacks and the like).
+    EntityMetadata(play::SetEntityMetadata),
     /// A block entity's NBT from the server (sign text, banner patterns, skull owner).
     BlockEntityData(play::BlockEntityData),
     /// A block event: chest lids, shulker boxes and bells animate on these.
@@ -809,7 +817,11 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         C::UpdateAttributes(a) if a.entity_id == ctx.entity_id => {
             ctx.emit(Event::Attributes(a.attributes))
         }
-        C::SetEntityMotion(m) if m.entity_id == ctx.entity_id => {
+        C::SetEntityMotion(m) if m.entity_id != ctx.entity_id => ctx.emit(Event::EntityVelocity {
+            id: m.entity_id,
+            velocity: m.velocity.map(|v| v as f64 / 8000.0),
+        }),
+        C::SetEntityMotion(m) => {
             ctx.emit(Event::Velocity(m.velocity.map(|v| v as f64 / 8000.0)));
         }
         C::SetContainerContent(c) => ctx.emit(Event::Container(c)),
@@ -822,12 +834,13 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         | C::MoveEntityRot(play::MoveEntityRot(m)) => ctx.emit(Event::EntityMoved(m)),
         C::TeleportEntity(t) => ctx.emit(Event::EntityTeleported(t)),
         C::RotateHead(h) => ctx.emit(Event::EntityHeadTurned(h)),
+        C::SpawnExperienceOrb(o) => ctx.emit(Event::ExperienceOrbSpawned(o)),
+        C::SetEntityMetadata(m) => ctx.emit(Event::EntityMetadata(m)),
         C::BlockEntityData(d) => ctx.emit(Event::BlockEntityData(d)),
         C::BlockAction(a) => ctx.emit(Event::BlockAction(a)),
         C::GameEvent(_)
         | C::UpdateAttributes(_)
         | C::BlockChangedAck(_)
-        | C::SetEntityMotion(_)
         | C::BundleDelimiter(_)
         | C::PluginMessage(_)
         | C::RemoveResourcePack(_)

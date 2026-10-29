@@ -999,7 +999,234 @@ impl Packet for BlockAction {
     }
 }
 
+/// An entity data value (`EntityDataSerializers`, 1.20.4 ids). Values the client doesn't use
+/// yet are skipped by size; a value whose size depends on its content (particles, global
+/// positions) ends the list, since nothing after it can be found.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MetaValue {
+    Byte(i8),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    String(String),
+    Component(Option<Nbt>),
+    Item(Option<Slot>),
+    Bool(bool),
+    Floats3([f32; 3]),
+    Pos(BlockPos),
+    OptionalPos(Option<BlockPos>),
+    Direction(i32),
+    OptionalUuid(Option<u128>),
+    BlockState(i32),
+    /// 0 when absent.
+    OptionalBlockState(i32),
+    Nbt(Option<Nbt>),
+    VillagerData([i32; 3]),
+    /// Unsigned int plus one, 0 when absent.
+    OptionalInt(i32),
+    Pose(i32),
+    /// Cat, frog, painting and sniffer variants/states.
+    Variant(i32),
+    Quaternion([f32; 4]),
+}
+
+/// Set Entity Metadata: changed data values of an entity, by index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SetEntityMetadata {
+    pub id: i32,
+    pub values: Vec<(u8, MetaValue)>,
+}
+
+fn read_meta_value(r: &mut Reader, kind: i32) -> Result<Option<MetaValue>> {
+    use MetaValue as M;
+    Ok(Some(match kind {
+        0 => M::Byte(r.i8()?),
+        1 => M::Int(r.varint()?),
+        2 => M::Long(r.varlong()?),
+        3 => M::Float(r.f32()?),
+        4 => M::String(r.string(32767)?),
+        5 => M::Component(nbt::read_network(r)?),
+        6 => M::Component(if r.bool()? {
+            nbt::read_network(r)?
+        } else {
+            None
+        }),
+        7 => M::Item(read_slot(r)?),
+        8 => M::Bool(r.bool()?),
+        9 | 26 => M::Floats3([r.f32()?, r.f32()?, r.f32()?]),
+        10 => M::Pos(r.position_packed()?),
+        11 => M::OptionalPos(r.option(|r| r.position_packed())?),
+        12 => M::Direction(r.varint()?),
+        13 => M::OptionalUuid(r.option(|r| r.uuid())?),
+        14 => M::BlockState(r.varint()?),
+        15 => M::OptionalBlockState(r.varint()?),
+        16 => M::Nbt(nbt::read_network(r)?),
+        18 => M::VillagerData([r.varint()?, r.varint()?, r.varint()?]),
+        19 => M::OptionalInt(r.varint()?),
+        20 => M::Pose(r.varint()?),
+        21 | 22 | 24 | 25 => M::Variant(r.varint()?),
+        27 => M::Quaternion([r.f32()?, r.f32()?, r.f32()?, r.f32()?]),
+        _ => return Ok(None),
+    }))
+}
+
+fn write_meta_value(w: &mut Writer, v: &MetaValue) -> i32 {
+    use MetaValue as M;
+    match v {
+        M::Byte(b) => {
+            w.i8(*b);
+            0
+        }
+        M::Int(i) => {
+            w.varint(*i);
+            1
+        }
+        M::Long(l) => {
+            w.varlong(*l);
+            2
+        }
+        M::Float(f) => {
+            w.f32(*f);
+            3
+        }
+        M::String(s) => {
+            w.string(s);
+            4
+        }
+        M::Component(c) => {
+            nbt::write_network(&mut w.buf, c.as_ref());
+            5
+        }
+        M::Item(s) => {
+            write_slot(w, s);
+            7
+        }
+        M::Bool(b) => {
+            w.bool(*b);
+            8
+        }
+        M::Floats3(f) => {
+            w.f32(f[0]).f32(f[1]).f32(f[2]);
+            9
+        }
+        M::Pos(p) => {
+            w.position_packed(*p);
+            10
+        }
+        M::OptionalPos(p) => {
+            w.option(p.as_ref(), |w, p| {
+                w.position_packed(*p);
+            });
+            11
+        }
+        M::Direction(d) => {
+            w.varint(*d);
+            12
+        }
+        M::OptionalUuid(u) => {
+            w.option(u.as_ref(), |w, u| {
+                w.uuid(*u);
+            });
+            13
+        }
+        M::BlockState(s) => {
+            w.varint(*s);
+            14
+        }
+        M::OptionalBlockState(s) => {
+            w.varint(*s);
+            15
+        }
+        M::Nbt(n) => {
+            nbt::write_network(&mut w.buf, n.as_ref());
+            16
+        }
+        M::VillagerData(d) => {
+            w.varint(d[0]).varint(d[1]).varint(d[2]);
+            18
+        }
+        M::OptionalInt(i) => {
+            w.varint(*i);
+            19
+        }
+        M::Pose(p) => {
+            w.varint(*p);
+            20
+        }
+        M::Variant(v) => {
+            w.varint(*v);
+            21
+        }
+        M::Quaternion(q) => {
+            w.f32(q[0]).f32(q[1]).f32(q[2]).f32(q[3]);
+            27
+        }
+    }
+}
+
+impl Packet for SetEntityMetadata {
+    const ID: i32 = 0x56;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.id);
+        for (index, v) in &self.values {
+            w.u8(*index);
+            let mut body = Writer::new();
+            let kind = write_meta_value(&mut body, v);
+            w.varint(kind).bytes(&body.buf);
+        }
+        w.u8(0xFF);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        let id = r.varint()?;
+        let mut values = Vec::new();
+        loop {
+            let index = r.u8()?;
+            if index == 0xFF {
+                break;
+            }
+            let kind = r.varint()?;
+            match read_meta_value(r, kind)? {
+                Some(v) => values.push((index, v)),
+                None => {
+                    // Unknown size: keep what came before and drop the rest.
+                    r.rest();
+                    break;
+                }
+            }
+        }
+        Ok(SetEntityMetadata { id, values })
+    }
+}
+
+/// Spawn Experience Orb.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpawnExperienceOrb {
+    pub id: i32,
+    pub pos: [f64; 3],
+    pub value: i16,
+}
+
+impl Packet for SpawnExperienceOrb {
+    const ID: i32 = 0x02;
+    fn encode(&self, w: &mut Writer) {
+        w.varint(self.id)
+            .f64(self.pos[0])
+            .f64(self.pos[1])
+            .f64(self.pos[2])
+            .i16(self.value);
+    }
+    fn decode(r: &mut Reader) -> Result<Self> {
+        Ok(SpawnExperienceOrb {
+            id: r.varint()?,
+            pos: [r.f64()?, r.f64()?, r.f64()?],
+            value: r.i16()?,
+        })
+    }
+}
+
 packet_enum!(Clientbound {
+    SpawnExperienceOrb(SpawnExperienceOrb),
+    SetEntityMetadata(SetEntityMetadata),
     BlockEntityData(BlockEntityData),
     BlockAction(BlockAction),
     BundleDelimiter(BundleDelimiter),
@@ -1533,6 +1760,28 @@ mod tests {
         });
         round_trip(CKeepAlive(123));
         round_trip(BlockChangedAck(12));
+        round_trip(SpawnExperienceOrb {
+            id: 5,
+            pos: [1.5, 64.0, -3.25],
+            value: 17,
+        });
+        round_trip(SetEntityMetadata {
+            id: 42,
+            values: vec![
+                (0, MetaValue::Byte(0)),
+                (1, MetaValue::Int(300)),
+                (5, MetaValue::Bool(true)),
+                (
+                    8,
+                    MetaValue::Item(Some(Slot {
+                        item: 7,
+                        count: 3,
+                        nbt: None,
+                    })),
+                ),
+                (6, MetaValue::Pose(1)),
+            ],
+        });
         round_trip(BlockAction {
             pos: BlockPos { x: -5, y: 70, z: 9 },
             action: 1,

@@ -232,8 +232,11 @@ struct RawModel {
     elements: Option<Rc<Vec<Element>>>,
     /// `display.gui`: rotation (degrees), translation (1/16 block), scale.
     gui: Option<GuiTransform>,
-    /// `display.firstperson_righthand`.
+    /// `display.firstperson_righthand` and `display.ground`.
     first_person: Option<GuiTransform>,
+    ground: Option<GuiTransform>,
+    /// `gui_light`: true for "side" (3D-lit like a block), false for "front".
+    gui_light_side: Option<bool>,
     /// `ambientocclusion`, inherited from the parent when absent.
     ao: Option<bool>,
 }
@@ -256,6 +259,24 @@ pub struct GuiTransform {
     pub rotation: [f32; 3],
     pub translation: [f32; 3],
     pub scale: [f32; 3],
+}
+
+/// An item model's transforms for the hand and the ground, and `BakedModel.isGui3d`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemPose {
+    pub first_person: GuiTransform,
+    pub ground: GuiTransform,
+    pub gui3d: bool,
+}
+
+impl ItemPose {
+    fn new(fp: Option<GuiTransform>, ground: Option<GuiTransform>, side: Option<bool>) -> Self {
+        ItemPose {
+            first_person: fp.unwrap_or(IDENTITY),
+            ground: ground.unwrap_or(IDENTITY),
+            gui3d: side.unwrap_or(true),
+        }
+    }
 }
 
 /// `ItemTransform.NO_TRANSFORM`.
@@ -360,6 +381,11 @@ fn parse_model(text: &str) -> Option<RawModel> {
     };
     let gui = display("gui");
     let first_person = display("firstperson_righthand");
+    let ground = display("ground");
+    let gui_light_side = j
+        .get("gui_light")
+        .and_then(|g| g.as_str())
+        .map(|g| g == "side");
     let ao = match j.get("ambientocclusion") {
         Some(Json::Bool(b)) => Some(*b),
         _ => None,
@@ -370,6 +396,8 @@ fn parse_model(text: &str) -> Option<RawModel> {
         elements,
         gui,
         first_person,
+        ground,
+        gui_light_side,
         ao,
     })
 }
@@ -850,13 +878,15 @@ impl<'a> Baker<'a> {
         self.item_model_posed(item).map(|(m, _)| m)
     }
 
-    /// The item model with its `firstperson_righthand` transform (each display context is
-    /// inherited separately, like `BlockModel.getTransforms`; identity when none is given).
-    pub fn item_model_posed(&mut self, item: &str) -> Option<(ItemModel, GuiTransform)> {
+    /// The item model with its in-world transforms (each display context is inherited
+    /// separately, like `BlockModel.getTransforms`; identity when none is given).
+    pub fn item_model_posed(&mut self, item: &str) -> Option<(ItemModel, ItemPose)> {
         let mut textures = HashMap::new();
         let mut elements = None;
         let mut gui = None;
         let mut first_person = None;
+        let mut ground = None;
+        let mut gui_light_side = None;
         let (mut generated, mut entity) = (false, false);
         let mut cur = Some(format!("minecraft:item/{item}"));
         for _ in 0..16 {
@@ -878,6 +908,12 @@ impl<'a> Baker<'a> {
                     if first_person.is_none() {
                         first_person = m.first_person;
                     }
+                    if ground.is_none() {
+                        ground = m.ground;
+                    }
+                    if gui_light_side.is_none() {
+                        gui_light_side = m.gui_light_side;
+                    }
                     cur = m.parent.clone();
                 }
             }
@@ -887,22 +923,22 @@ impl<'a> Baker<'a> {
                 .map_while(|i| Self::resolve_texture(&textures, &format!("#layer{i}")))
                 .map(|t| texture_id(&t))
                 .collect();
-            let fp = first_person.unwrap_or(IDENTITY);
-            return (!layers.is_empty()).then_some((ItemModel::Flat(layers), fp));
+            let pose = ItemPose::new(first_person, ground, gui_light_side);
+            return (!layers.is_empty()).then_some((ItemModel::Flat(layers), pose));
         }
         if let Some(els) = elements.filter(|e| !e.is_empty()) {
             let mut quads = Vec::new();
             self.bake_elements(&textures, &els, rot_axis(0, 0.0), false, &mut quads);
             let gui = gui.unwrap_or(IDENTITY);
-            let fp = first_person.unwrap_or(IDENTITY);
-            return Some((ItemModel::Model { quads, gui }, fp));
+            let pose = ItemPose::new(first_person, ground, gui_light_side);
+            return Some((ItemModel::Model { quads, gui }, pose));
         }
         // Chests, beds, banners, shields and heads are drawn by code; show their particle texture.
         let _ = entity;
         Self::resolve_texture(&textures, "#particle").map(|t| {
             (
                 ItemModel::Flat(vec![texture_id(&t)]),
-                first_person.unwrap_or(IDENTITY),
+                ItemPose::new(first_person, ground, gui_light_side),
             )
         })
     }

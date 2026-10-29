@@ -2,11 +2,15 @@
 //! interpolated over 3 ticks (`LivingEntity.lerpTo`), head turns, the body following the head
 //! (`tickHeadTurn`) and the walk animation, posed with `mc_mesh::entity` each frame.
 
-use mc_mesh::entity::{self, EntityVertex, Pose};
+use crate::hand::{camera_to_world, ItemModels};
+use mc_assets::Assets;
+use mc_mesh::entity::{self, mul, rot_y, scale, translate, EntityVertex, Pose};
+use mc_mesh::held::{self, HeldModel};
 use mc_protocol::packets::play;
 use mc_world::noise::JavaRandom;
 use mc_world::World;
 use std::collections::HashMap;
+use std::f32::consts::PI;
 
 pub struct Entity {
     pub kind: &'static str,
@@ -33,6 +37,16 @@ pub struct Entity {
     age: u32,
     /// Lightning bolts' flashing state.
     bolt: Option<Bolt>,
+    id: i32,
+    /// Dropped items: the stack (entity data 8).
+    pub item: Option<play::Slot>,
+    /// Experience orbs: their value.
+    value: i32,
+    /// Items and orbs move themselves on the client (`ItemEntity.tick`, `ExperienceOrb.tick`).
+    vel: [f64; 3],
+    on_ground: bool,
+    /// `ItemEntity.bobOffs`.
+    bob_offs: f32,
 }
 
 /// `LightningBolt`: flashes a few times, each with a new shape.
@@ -124,8 +138,54 @@ impl Entities {
                 old_walk_speed: 0.0,
                 age: 0,
                 bolt,
+                id: s.id,
+                item: None,
+                value: 0,
+                vel: s.velocity.map(|v| v as f64 / 8000.0),
+                on_ground: false,
+                bob_offs: self.random.next_float() * PI * 2.0,
             },
         );
+    }
+
+    /// Spawn Experience Orb.
+    pub fn spawn_orb(&mut self, o: &play::SpawnExperienceOrb) {
+        self.spawn(&play::SpawnEntity {
+            id: o.id,
+            uuid: 0,
+            kind: -1,
+            pos: o.pos,
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+            velocity: [0; 3],
+        });
+        if let Some(e) = self.map.get_mut(&o.id) {
+            e.kind = "experience_orb";
+            e.value = o.value as i32;
+        }
+    }
+
+    /// Entity data: the dropped item's stack.
+    pub fn metadata(&mut self, m: &play::SetEntityMetadata) {
+        let Some(e) = self.map.get_mut(&m.id) else {
+            return;
+        };
+        for (index, v) in &m.values {
+            if let (8, play::MetaValue::Item(s)) = (index, v) {
+                if e.kind == "item" {
+                    e.item = s.clone();
+                }
+            }
+        }
+    }
+
+    /// Set Entity Motion (`Entity.lerpMotion`).
+    pub fn velocity(&mut self, id: i32, v: [f64; 3]) {
+        if let Some(e) = self.map.get_mut(&id) {
+            e.vel = v;
+        }
     }
 
     pub fn remove(&mut self, ids: &[i32]) {
@@ -147,7 +207,12 @@ impl Entities {
         let rot = m
             .rotation
             .map_or(e.target_rot, |r| [angle(r[0]), angle(r[1])]);
-        e.lerp_to(e.server, rot);
+        if e.moves_itself() {
+            // Entity.lerpTo: plain entities jump to the new position.
+            e.pos = e.server;
+        } else {
+            e.lerp_to(e.server, rot);
+        }
     }
 
     pub fn teleported(&mut self, t: &play::TeleportEntity) {
@@ -155,7 +220,11 @@ impl Entities {
             return;
         };
         e.server = t.pos;
-        e.lerp_to(t.pos, [angle(t.yaw), angle(t.pitch)]);
+        if e.moves_itself() {
+            e.pos = t.pos;
+        } else {
+            e.lerp_to(t.pos, [angle(t.yaw), angle(t.pitch)]);
+        }
     }
 
     pub fn head(&mut self, h: &play::RotateHead) {
@@ -167,9 +236,15 @@ impl Entities {
 
     /// One client tick for every entity. Returns true when a lightning bolt lights the sky
     /// (`ClientLevel.setSkyFlashTime(2)`).
-    pub fn tick(&mut self) -> bool {
+    pub fn tick(&mut self, world: &World, players: &[[f64; 3]]) -> bool {
         let mut flash = false;
         for e in self.map.values_mut() {
+            if e.moves_itself() {
+                e.age += 1;
+                e.old_pos = e.pos;
+                drop_tick(e, world, players);
+                continue;
+            }
             e.tick();
             // LightningBolt.tick on the client.
             if let Some(b) = &mut e.bolt {
@@ -198,6 +273,8 @@ impl Entities {
         partial: f32,
         view_proj: &[[f32; 4]; 4],
         light: (i32, f32),
+        items: (&ItemModels, &Assets),
+        look: [f32; 2],
         out: &mut dyn FnMut(&str, bool, &[EntityVertex]),
     ) {
         let planes = frustum_planes(view_proj);
@@ -231,6 +308,39 @@ impl Entities {
                 rel[2] as f32 + r,
             ];
             if !aabb_visible(&planes, lo, hi) {
+                continue;
+            }
+            if e.kind == "item" || e.kind == "experience_orb" {
+                let lm = |sky: u8, block: u8| lightmap_color(lightmap, sky, block);
+                let (sky, block) = light_levels(world, p, (h * 0.85) as f64);
+                verts.clear();
+                if e.kind == "item" {
+                    let model = e.item.as_ref().and_then(|s| items.0.get(items.1, s.item));
+                    if let (Some(model), Some(slot)) = (model, &e.item) {
+                        item_entity(&model, slot, e, rel, partial, lm(sky, block), out);
+                    }
+                } else {
+                    // ExperienceOrbRenderer.getBlockLightLevel: seven brighter.
+                    orb(
+                        e,
+                        rel,
+                        partial,
+                        look,
+                        lm(sky, (block + 7).min(15)),
+                        &mut verts,
+                    );
+                    out("entity/experience_orb", true, &verts);
+                }
+                // Item and orb shadows are 0.75 strong.
+                let d = rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2];
+                let strength = (1.0 - d / 256.0) as f32 * 0.75;
+                if strength > 0.0 {
+                    verts.clear();
+                    shadow(world, p, camera, 0.15, strength, light, &mut verts);
+                    if !verts.is_empty() {
+                        out("misc/shadow", true, &verts);
+                    }
+                }
                 continue;
             }
             let (model, texture) = if e.kind == "player" {
@@ -278,6 +388,11 @@ impl Entities {
 }
 
 impl Entity {
+    /// Items and orbs simulate their own motion; the server corrects them every second.
+    fn moves_itself(&self) -> bool {
+        matches!(self.kind, "item" | "experience_orb")
+    }
+
     /// `LivingEntity.lerpTo` with vanilla's 3 interpolation steps.
     fn lerp_to(&mut self, pos: [f64; 3], rot: [f32; 2]) {
         self.target = pos;
@@ -434,6 +549,226 @@ fn shadow(
                 out.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
             }
         }
+    }
+}
+
+/// `ItemEntity.tick` / `ExperienceOrb.tick` motion: gravity (or drag in fluids), sliding with
+/// collisions, ground friction, bouncing; orbs also drift towards the nearest player within 8
+/// blocks.
+fn drop_tick(e: &mut Entity, world: &World, players: &[[f64; 3]]) {
+    use mc_physics::collision::{collide_bounding_box, Aabb};
+    let orb = e.kind == "experience_orb";
+    let (w, h) = mc_world::items::entity_size(e.kind).unwrap_or((0.25, 0.25));
+    let (w, h) = (w as f64, h as f64);
+    let block =
+        |x: f64, y: f64, z: f64| world.block(x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    let fluid = block(e.pos[0], e.pos[1] + h * 0.85 - 0.11111111, e.pos[2])
+        .fluid()
+        .map(|f| f.kind);
+    match fluid {
+        Some(mc_world::physics::FluidKind::Water) => {
+            e.vel[0] *= 0.99;
+            e.vel[2] *= 0.99;
+            if e.vel[1] < 0.06 {
+                e.vel[1] += 5.0e-4;
+            }
+        }
+        Some(_) if !orb => {
+            e.vel[0] *= 0.95;
+            e.vel[2] *= 0.95;
+            if e.vel[1] < 0.06 {
+                e.vel[1] += 5.0e-4;
+            }
+        }
+        _ => e.vel[1] -= if orb { 0.03 } else { 0.04 },
+    }
+    if orb {
+        // ExperienceOrb.scanForEntities / tick: pulled towards the player.
+        let target = [e.pos[0], e.pos[1], e.pos[2]];
+        if let Some(p) = players.iter().min_by(|a, b| {
+            let d = |p: &[f64; 3]| (0..3).map(|i| (p[i] - target[i]).powi(2)).sum::<f64>();
+            d(a).total_cmp(&d(b))
+        }) {
+            let v = [
+                p[0] - e.pos[0],
+                p[1] + 1.62 / 2.0 - e.pos[1],
+                p[2] - e.pos[2],
+            ];
+            let d = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            if d < 64.0 && d > 0.0 {
+                let len = d.sqrt();
+                let k = 1.0 - len / 8.0;
+                for i in 0..3 {
+                    e.vel[i] += v[i] / len * k * k * 0.1;
+                }
+            }
+        }
+    }
+    let horizontal = e.vel[0] * e.vel[0] + e.vel[2] * e.vel[2];
+    if orb || !e.on_ground || horizontal > 1.0e-5 || (e.age as i32 + e.id) % 4 == 0 {
+        let b = Aabb::new(
+            [e.pos[0] - w / 2.0, e.pos[1], e.pos[2] - w / 2.0],
+            [e.pos[0] + w / 2.0, e.pos[1] + h, e.pos[2] + w / 2.0],
+        );
+        let v = e.vel;
+        let c = collide_bounding_box(world, v, &b);
+        for i in 0..3 {
+            e.pos[i] += c[i];
+        }
+        e.on_ground = v[1] != c[1] && v[1] < 0.0;
+        // Entity.move: blocked axes stop; landing stops the fall (updateEntityAfterFallOn).
+        if v[0] != c[0] {
+            e.vel[0] = 0.0;
+        }
+        if v[2] != c[2] {
+            e.vel[2] = 0.0;
+        }
+        if v[1] != c[1] {
+            e.vel[1] = 0.0;
+        }
+        let mut friction = 0.98;
+        if e.on_ground {
+            friction = block(e.pos[0], e.pos[1] - 0.500001, e.pos[2])
+                .block_physics()
+                .friction as f64
+                * 0.98;
+        }
+        e.vel[0] *= friction;
+        e.vel[1] *= 0.98;
+        e.vel[2] *= friction;
+        if e.on_ground && e.vel[1] < 0.0 {
+            e.vel[1] *= if orb { -0.9 } else { -0.5 };
+        }
+    }
+}
+
+/// `ItemEntityRenderer`: the item bobbing and spinning on its ground transform, with up to
+/// five copies for bigger stacks (spread in 3D for block-like models, stacked flat otherwise),
+/// their offsets from a `Random` seeded with the item id.
+fn item_entity(
+    model: &HeldModel,
+    slot: &play::Slot,
+    e: &Entity,
+    rel: [f64; 3],
+    partial: f32,
+    light: [f32; 3],
+    out: &mut dyn FnMut(&str, bool, &[EntityVertex]),
+) {
+    let mut random = JavaRandom::new(slot.item as i64);
+    let age = e.age as f32 + partial;
+    let bob = (age / 10.0 + e.bob_offs).sin() * 0.1 + 0.1;
+    let g = model.ground.scale;
+    let mut m = translate(rel[0] as f32, rel[1] as f32, rel[2] as f32);
+    m = mul(&m, &translate(0.0, bob + 0.25 * g[1], 0.0));
+    m = mul(&m, &rot_y(age / 20.0 + e.bob_offs));
+    // getRenderedAmount.
+    let copies = match slot.count {
+        c if c > 48 => 5,
+        c if c > 32 => 4,
+        c if c > 16 => 3,
+        c if c > 1 => 2,
+        _ => 1,
+    };
+    if !model.gui3d {
+        m = mul(
+            &m,
+            &translate(0.0, 0.0, -0.09375 * (copies - 1) as f32 * 0.5 * g[2]),
+        );
+    }
+    for k in 0..copies {
+        let mut mk = m;
+        if k > 0 {
+            let mut r = |s: f32| (random.next_float() * 2.0 - 1.0) * s;
+            mk = if model.gui3d {
+                let (x, y, z) = (r(0.15), r(0.15), r(0.15));
+                mul(&mk, &translate(x, y, z))
+            } else {
+                let (x, y) = (r(0.075), r(0.075));
+                mul(&mk, &translate(x, y, 0.0))
+            };
+        }
+        held::emit_item(model, &model.ground, &mk, light, out);
+        if !model.gui3d {
+            m = mul(&m, &translate(0.0, 0.0, 0.09375 * g[2]));
+        }
+    }
+}
+
+/// `ExperienceOrbRenderer`: a camera-facing sprite from `experience_orb.png`, its green
+/// pulsing through red and blue.
+fn orb(
+    e: &Entity,
+    rel: [f64; 3],
+    partial: f32,
+    look: [f32; 2],
+    light: [f32; 3],
+    out: &mut Vec<EntityVertex>,
+) {
+    let icon = orb_icon(e.value);
+    let (u0, u1) = (
+        (icon % 4 * 16) as f32 / 64.0,
+        (icon % 4 * 16 + 16) as f32 / 64.0,
+    );
+    let (v0, v1) = (
+        (icon / 4 * 16) as f32 / 64.0,
+        (icon / 4 * 16 + 16) as f32 / 64.0,
+    );
+    let t = (e.age as f32 + partial) / 2.0;
+    let r = ((t.sin() + 1.0) * 0.5 * 255.0) as i32 as f32 / 255.0;
+    let b = (((t + 4.1887903).sin() + 1.0) * 0.1 * 255.0) as i32 as f32 / 255.0;
+    let mut m = translate(rel[0] as f32, rel[1] as f32 + 0.1, rel[2] as f32);
+    m = mul(&m, &camera_to_world(look[0], look[1]));
+    m = mul(&m, &scale(0.3, 0.3, 0.3));
+    // The normal (0, 1, 0) turned with the sprite: the camera's up.
+    let up = entity::apply(&m, [0.0, 1.0, 0.0], 0.0);
+    let len = (up[0] * up[0] + up[1] * up[1] + up[2] * up[2])
+        .sqrt()
+        .max(1e-6);
+    let k = entity::shade(up.map(|c| c / len));
+    let c = [r, 1.0, b];
+    let color: [u8; 3] =
+        std::array::from_fn(|i| (c[i] * k * light[i] * 255.0).round().clamp(0.0, 255.0) as u8);
+    let v = |x: f32, y: f32, u: f32, vv: f32| EntityVertex {
+        pos: entity::apply(&m, [x, y, 0.0], 1.0),
+        uv: [u, vv],
+        color: [color[0], color[1], color[2], 128],
+    };
+    let q = [
+        v(-0.5, -0.25, u0, v1),
+        v(0.5, -0.25, u1, v1),
+        v(0.5, 0.75, u1, v0),
+        v(-0.5, 0.75, u0, v0),
+    ];
+    out.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+}
+
+/// Sky and block light at an entity's light probe (its eyes).
+fn light_levels(world: &World, feet: [f64; 3], eye: f64) -> (u8, u8) {
+    let (x, y, z) = (
+        feet[0].floor() as i32,
+        (feet[1] + eye).floor() as i32,
+        feet[2].floor() as i32,
+    );
+    world.chunk(x >> 4, z >> 4).map_or((15, 0), |c| {
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        (c.sky_light(lx, y, lz), c.block_light(lx, y, lz))
+    })
+}
+
+/// `ExperienceOrb.getIcon`: the sprite for an orb's value.
+fn orb_icon(value: i32) -> i32 {
+    match value {
+        v if v >= 2477 => 10,
+        v if v >= 1237 => 9,
+        v if v >= 617 => 8,
+        v if v >= 307 => 7,
+        v if v >= 149 => 6,
+        v if v >= 73 => 5,
+        v if v >= 37 => 4,
+        v if v >= 17 => 3,
+        v if v >= 7 => 2,
+        v if v >= 3 => 1,
+        _ => 0,
     }
 }
 

@@ -9,6 +9,7 @@ use mc_protocol::packets::play::Slot;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
+use std::rc::Rc;
 
 /// `LivingEntity.getCurrentSwingDuration` without haste or mining fatigue.
 const SWING_DURATION: i32 = 6;
@@ -30,13 +31,29 @@ pub struct Hand {
     y_bob: f32,
     old_x_bob: f32,
     old_y_bob: f32,
-    /// Hand models by item id, built on first use.
-    models: RefCell<HashMap<i32, Option<HeldModel>>>,
+}
+
+/// Item models for the hand and dropped items, by item id, built on first use.
+#[derive(Default)]
+pub struct ItemModels(RefCell<HashMap<i32, Option<Rc<HeldModel>>>>);
+
+impl ItemModels {
+    pub fn get(&self, assets: &Assets, item: i32) -> Option<Rc<HeldModel>> {
+        self.0
+            .borrow_mut()
+            .entry(item)
+            .or_insert_with(|| {
+                mc_world::items::item_name(item)
+                    .and_then(|name| held::held_model(assets, name))
+                    .map(Rc::new)
+            })
+            .clone()
+    }
 }
 
 /// Rows of the camera rotation's inverse (view space to camera-relative world space), from the
 /// same basis `view::view_proj` builds.
-fn camera_to_world(yaw: f32, pitch: f32) -> M4 {
+pub(crate) fn camera_to_world(yaw: f32, pitch: f32) -> M4 {
     let (y, p) = (yaw.to_radians(), pitch.clamp(-89.9, 89.9).to_radians());
     let f = [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
     let z = [-f[0], -f[1], -f[2]];
@@ -65,11 +82,7 @@ fn deg(d: f32) -> f32 {
 
 impl Hand {
     pub fn reset(&mut self) {
-        let models = std::mem::take(&mut self.models);
-        *self = Hand {
-            models,
-            ..Default::default()
-        };
+        *self = Hand::default();
     }
 
     /// `Player.swing`: restart the swing unless it is in its first half.
@@ -142,6 +155,7 @@ impl Hand {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
+        models: &ItemModels,
         assets: &Assets,
         skin: (&str, &str),
         light: [f32; 3],
@@ -157,17 +171,7 @@ impl Hand {
         m = mul(&m, &rot_x(deg((pitch - x_bob) * 0.1)));
         m = mul(&m, &rot_y(deg((yaw - y_bob) * 0.1)));
         let equip = 1.0 - (self.old_height + (self.height - self.old_height) * partial);
-        let mut models = self.models.borrow_mut();
-        let model = match &self.shown {
-            Some(slot) => models
-                .entry(slot.item)
-                .or_insert_with(|| {
-                    mc_world::items::item_name(slot.item)
-                        .and_then(|name| held::held_model(assets, name))
-                })
-                .as_ref(),
-            None => None,
-        };
+        let model = self.shown.as_ref().and_then(|s| models.get(assets, s.item));
         let Some(model) = model else {
             if self.shown.is_none() {
                 player_arm(&m, equip, swing, skin, light, out);
@@ -193,7 +197,7 @@ impl Hand {
         m = mul(&m, &rot_z(deg(f1 * -20.0)));
         m = mul(&m, &rot_x(deg(f1 * -80.0)));
         m = mul(&m, &rot_y(deg(-45.0)));
-        held::emit_held(model, &m, light, out);
+        held::emit_held(&model, &m, light, out);
     }
 }
 

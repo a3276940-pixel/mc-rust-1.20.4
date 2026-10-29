@@ -28,6 +28,10 @@ pub struct HeldModel {
     /// `display.firstperson_righthand`, translation already in blocks and clamped like
     /// `ItemTransform.Deserializer` (±5 blocks, scale ±4).
     pub transform: GuiTransform,
+    /// `display.ground`, likewise.
+    pub ground: GuiTransform,
+    /// `BakedModel.isGui3d` (`gui_light: side`): dropped copies spread in 3D.
+    pub gui3d: bool,
     /// `ItemBlockRenderTypes.getRenderType`: translucent block items blend.
     pub translucent: bool,
 }
@@ -39,12 +43,15 @@ fn texture_path(id: &str) -> &str {
 /// The item's hand model, or `None` when its model is missing.
 pub fn held_model(assets: &Assets, item: &str) -> Option<HeldModel> {
     let mut baker = Baker::new(assets);
-    let (model, t) = baker.item_model_posed(item)?;
-    let transform = GuiTransform {
+    let (model, pose) = baker.item_model_posed(item)?;
+    let clamp = |t: GuiTransform| GuiTransform {
         rotation: t.rotation,
         translation: t.translation.map(|v| (v / 16.0).clamp(-5.0, 5.0)),
         scale: t.scale.map(|v| v.clamp(-4.0, 4.0)),
     };
+    let transform = clamp(pose.first_person);
+    let ground = clamp(pose.ground);
+    let gui3d = pose.gui3d;
     let translucent = BlockState::from_name(item, &[]).is_some_and(|s| {
         crate::render_layers::RENDER_LAYERS
             .iter()
@@ -90,6 +97,8 @@ pub fn held_model(assets: &Assets, item: &str) -> Option<HeldModel> {
     Some(HeldModel {
         quads,
         transform,
+        ground,
+        gui3d,
         translucent,
     })
 }
@@ -183,7 +192,17 @@ pub fn emit_held(
     light: [f32; 3],
     out: &mut dyn FnMut(&str, bool, &[EntityVertex]),
 ) {
-    let t = &model.transform;
+    emit_item(model, &model.transform, m, light, out);
+}
+
+/// `ItemRenderer.render` with a display transform (hand or ground).
+pub fn emit_item(
+    model: &HeldModel,
+    t: &GuiTransform,
+    m: &M4,
+    light: [f32; 3],
+    out: &mut dyn FnMut(&str, bool, &[EntityVertex]),
+) {
     let [rx, ry, rz] = t.rotation.map(f32::to_radians);
     let mut m = mul(
         m,

@@ -23,6 +23,7 @@ with `javap`, not an imitation of how it looks.
 | Clouds | `LevelRenderer.renderClouds` (fancy): 12-block cells from `clouds.png` at y 192, shaded sides, drawn depth-first so only the nearest surface shows. | Screenshot. |
 | Fog inside fluids | `FogRenderer` for water (biome water fog colour faded over 5 s, the eyes adjusting over 30 s, closer in swamps), lava and powder snow; the Nether's thick fog; the moving water overlay on screen. | Underwater screenshots. |
 | Weather | `renderSnowAndRain`: sheets per column from the motion-blocking heightmap (checked against the server's for a whole chunk), rain or snow by `Biome.getTemperature` with height and frozen-ocean noise, vanilla's light boost for snow. | Rain screenshot; heightmap and noise tests. |
+| Dropped items and XP orbs | `ItemEntityRenderer` (bob, spin, the model's `ground` transform, up to five copies for big stacks from a `Random` seeded with the item id, spread in 3D for block models) and `ExperienceOrbRenderer` (value-sized sprite facing the camera, pulsing colour, seven levels brighter); both simulate their motion on the client like `ItemEntity.tick` and `ExperienceOrb.tick` between the server's once-a-second corrections. Entity data (Set Entity Metadata) is now read. | Screenshots of a sword, a sapling, 64 cobblestone, 20 apples and two orbs. |
 | Lightning | `LightningBoltRenderer`: four nested additive glows of a jagged 128-block column and two branches from the bolt's seed, re-shaped each flash (`LightningBolt.tick`); within 64 blocks; each flash lights the sky colour and the lightmap (`skyFlashTime`). | Unit test on the bolt shape; screenshot during a storm. |
 | Vignette | `Gui.renderVignette`: edges darkened by how dark it is at the eyes, eased slowly. | Screenshot. |
 | Block entities | The `BlockEntityRenderer`s for chests (single, double, trapped, ender, the Christmas texture on 24–26 December), beds, signs and hanging signs (with their text: four lines cut to the sign width, the dye's darkened colour, glowing text lit fully with its outline within 16 blocks), shulker boxes, banners with their tinted pattern layers and wave, skulls and heads (dragon jaw, piglin ears), bells, decorated pots with sherds, conduit shells, lectern books and enchanting table books. Chest and shulker lids open on the server's block events (`ChestLidController`, eased with `1 - (1 - o)^3`); bells swing when rung; enchanting table books turn to and open for the nearest player within 3 blocks. Drawn within 64 blocks and in the frustum, lit from the lightmap at the block (double chests share the brighter half). | Unit tests on chest, bed, sign and banner placement against the blocks' shapes; screenshot of all of them on a test platform. |
@@ -52,8 +53,8 @@ the title screen alone measures 2.0 ms of it.
 ## Not done yet
 
 - Rain splashes and all sounds.
-- End crystals, the ender dragon and other entities without a model here (items, minecarts,
-  boats, projectiles) are not drawn.
+- End crystals, the ender dragon, minecarts, boats, falling blocks and projectiles are not
+  drawn yet.
 - Items drawn by code (chests, beds, banners, shields, heads) show a flat
   texture in the hand; the hurt camera tilt; the off hand.
 - The active conduit's cage, eye and wind; decorated pot wobble; the enchanting

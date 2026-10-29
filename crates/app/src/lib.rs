@@ -145,6 +145,8 @@ pub(crate) struct Game {
     pub block_entities: block_entities::BlockEntities,
     /// The first-person hand.
     hand: hand::Hand,
+    /// Item models for the hand and dropped items.
+    item_models: hand::ItemModels,
     /// The player's `generic.attack_speed` (attack cooldown of the hand).
     attack_speed: f64,
     /// The player's UUID (default skin in the hand).
@@ -838,6 +840,8 @@ impl App {
                         k as f32,
                         &frame.view_proj,
                         (darken, dim.ambient_light),
+                        (&g.item_models, &self.assets),
+                        [p.yaw, p.pitch],
                         &mut add,
                     );
                     g.block_entities.draw(
@@ -857,6 +861,7 @@ impl App {
                         let light =
                             entities::light_at(&g.world, lightmap, eye_feet(p, k), p.eye_height());
                         g.hand.draw(
+                            &g.item_models,
                             &self.assets,
                             (&skin, model),
                             light,
@@ -1034,6 +1039,7 @@ impl App {
             entities: entities::Entities::default(),
             block_entities: block_entities::BlockEntities::default(),
             hand: hand::Hand::default(),
+            item_models: hand::ItemModels::default(),
             attack_speed: 4.0,
             uuid: 0,
             env: env::Env::default(),
@@ -1278,6 +1284,9 @@ impl App {
                 Event::EntityMoved(m) => g.entities.moved(&m),
                 Event::EntityTeleported(t) => g.entities.teleported(&t),
                 Event::EntityHeadTurned(h) => g.entities.head(&h),
+                Event::EntityMetadata(m) => g.entities.metadata(&m),
+                Event::EntityVelocity { id, velocity } => g.entities.velocity(id, velocity),
+                Event::ExperienceOrbSpawned(o) => g.entities.spawn_orb(&o),
                 Event::BlockEntityData(d) => g
                     .world
                     .set_block_entity_data(d.pos.x, d.pos.y, d.pos.z, d.kind, d.data),
@@ -1458,7 +1467,6 @@ impl App {
                     self.platform.log(Level::Warn, &format!("send failed: {e}"));
                 }
             }
-            let flashed = g.entities.tick();
             let players: Vec<[f64; 3]> = std::iter::once(p.pos)
                 .chain(
                     g.entities
@@ -1468,6 +1476,7 @@ impl App {
                         .map(|e| e.pos),
                 )
                 .collect();
+            let flashed = g.entities.tick(&g.world, &players);
             g.block_entities.tick(&g.world, p.pos, &players);
             let held = g
                 .inventory
