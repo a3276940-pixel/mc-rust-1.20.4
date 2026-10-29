@@ -598,8 +598,8 @@ fn drop_tick(e: &mut Entity, world: &World, players: &[[f64; 3]]) {
             if d < 64.0 && d > 0.0 {
                 let len = d.sqrt();
                 let k = 1.0 - len / 8.0;
-                for i in 0..3 {
-                    e.vel[i] += v[i] / len * k * k * 0.1;
+                for (vel, v) in e.vel.iter_mut().zip(v) {
+                    *vel += v / len * k * k * 0.1;
                 }
             }
         }
@@ -612,8 +612,8 @@ fn drop_tick(e: &mut Entity, world: &World, players: &[[f64; 3]]) {
         );
         let v = e.vel;
         let c = collide_bounding_box(world, v, &b);
-        for i in 0..3 {
-            e.pos[i] += c[i];
+        for (p, c) in e.pos.iter_mut().zip(c) {
+            *p += c;
         }
         e.on_ground = v[1] != c[1] && v[1] < 0.0;
         // Entity.move: blocked axes stop; landing stops the fall (updateEntityAfterFallOn).
