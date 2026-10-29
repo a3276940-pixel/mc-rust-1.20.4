@@ -160,16 +160,25 @@ impl PluginMessage {
         let channel = r.identifier()?;
         let data = r.rest();
         if data.len() > 1 << 20 {
-            return Err(crate::codec::ProtoError::TooLarge("plugin message", data.len()));
+            return Err(crate::codec::ProtoError::TooLarge(
+                "plugin message",
+                data.len(),
+            ));
         }
-        Ok(PluginMessage { channel, data: data.to_vec() })
+        Ok(PluginMessage {
+            channel,
+            data: data.to_vec(),
+        })
     }
 
     /// `minecraft:brand` payload: a single protocol string.
     pub fn brand(name: &str) -> Self {
         let mut w = Writer::new();
         w.string(name);
-        PluginMessage { channel: "minecraft:brand".into(), data: w.into_inner() }
+        PluginMessage {
+            channel: "minecraft:brand".into(),
+            data: w.into_inner(),
+        }
     }
 }
 
@@ -194,6 +203,7 @@ pub(crate) use wrapper_packet;
 #[cfg(test)]
 pub(crate) fn round_trip<P: Packet + PartialEq + std::fmt::Debug>(p: P) {
     let body = p.to_body();
-    let back = P::from_body(&body).unwrap_or_else(|e| panic!("{}: {e}", std::any::type_name::<P>()));
+    let back =
+        P::from_body(&body).unwrap_or_else(|e| panic!("{}: {e}", std::any::type_name::<P>()));
     assert_eq!(back, p);
 }

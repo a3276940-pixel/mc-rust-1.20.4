@@ -23,7 +23,10 @@ pub fn parse_address(s: &str) -> Result<(String, u16), String> {
         return Ok((host.to_owned(), port));
     }
     match s.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') => Ok((h.to_owned(), p.parse().map_err(|_| format!("bad port {p}"))?)),
+        Some((h, p)) if !h.contains(':') => Ok((
+            h.to_owned(),
+            p.parse().map_err(|_| format!("bad port {p}"))?,
+        )),
         _ if s.is_empty() => Err("empty address".into()),
         _ => Ok((s.to_owned(), 25565)),
     }
@@ -35,8 +38,14 @@ mod tests {
 
     #[test]
     fn addresses() {
-        assert_eq!(parse_address("localhost").unwrap(), ("localhost".into(), 25565));
-        assert_eq!(parse_address("127.0.0.1:25566").unwrap(), ("127.0.0.1".into(), 25566));
+        assert_eq!(
+            parse_address("localhost").unwrap(),
+            ("localhost".into(), 25565)
+        );
+        assert_eq!(
+            parse_address("127.0.0.1:25566").unwrap(),
+            ("127.0.0.1".into(), 25566)
+        );
         assert_eq!(parse_address("[::1]:1").unwrap(), ("::1".into(), 1));
         assert_eq!(parse_address("::1").unwrap(), ("::1".into(), 25565));
         assert!(parse_address("a:b").is_err());

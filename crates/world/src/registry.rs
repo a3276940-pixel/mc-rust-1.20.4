@@ -22,7 +22,10 @@ pub struct BlockDef {
 
 impl BlockDef {
     pub fn state_count(&self) -> u32 {
-        self.props.iter().map(|&p| PROPS[p as usize].values.len() as u32).product()
+        self.props
+            .iter()
+            .map(|&p| PROPS[p as usize].values.len() as u32)
+            .product()
     }
 
     pub fn properties(&self) -> impl Iterator<Item = &'static PropDef> + '_ {
@@ -115,7 +118,8 @@ impl BlockState {
                 Some((_, v)) => *v,
                 None => default.get(def.name)?,
             };
-            offset = offset * def.values.len() as u32 + def.values.iter().position(|x| *x == v)? as u32;
+            offset =
+                offset * def.values.len() as u32 + def.values.iter().position(|x| *x == v)? as u32;
         }
         Some(BlockState((b.first_state + offset) as u16))
     }
@@ -150,10 +154,22 @@ mod tests {
         assert_eq!(direct_bits(), 15);
         assert_eq!(BlockState(0).to_string(), "minecraft:air");
         assert_eq!(BlockState(1).to_string(), "minecraft:stone");
-        assert_eq!(BlockState(9).to_string(), "minecraft:grass_block[snowy=false]");
-        assert_eq!(BlockState::from_name("grass_block", &[]), Some(BlockState(9)));
-        assert_eq!(BlockState::from_name("minecraft:grass_block", &[("snowy", "true")]), Some(BlockState(8)));
-        assert_eq!(BlockState(2874).to_string(), "minecraft:oak_stairs[facing=north,half=top,shape=straight,waterlogged=true]");
+        assert_eq!(
+            BlockState(9).to_string(),
+            "minecraft:grass_block[snowy=false]"
+        );
+        assert_eq!(
+            BlockState::from_name("grass_block", &[]),
+            Some(BlockState(9))
+        );
+        assert_eq!(
+            BlockState::from_name("minecraft:grass_block", &[("snowy", "true")]),
+            Some(BlockState(8))
+        );
+        assert_eq!(
+            BlockState(2874).to_string(),
+            "minecraft:oak_stairs[facing=north,half=top,shape=straight,waterlogged=true]"
+        );
         assert_eq!(BlockState(8707).get("face"), Some("floor"));
         assert_eq!(BlockState(8714).get("facing"), Some("east"));
         assert_eq!(BlockState(8714).get("powered"), Some("false"));

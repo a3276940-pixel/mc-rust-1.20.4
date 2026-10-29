@@ -62,7 +62,13 @@ fn longs_for(size: usize, bits: u8) -> usize {
 
 impl PalettedContainer {
     pub fn single(kind: Kind, value: u32, direct_bits: u8) -> Self {
-        PalettedContainer { kind, palette: Palette::Single(value), bits: 0, direct_bits, data: Vec::new() }
+        PalettedContainer {
+            kind,
+            palette: Palette::Single(value),
+            bits: 0,
+            direct_bits,
+            data: Vec::new(),
+        }
     }
 
     pub fn read(r: &mut Reader, kind: Kind, direct_bits: u8) -> Result<Self> {
@@ -74,7 +80,11 @@ impl PalettedContainer {
             if n == 0 {
                 return Err(ProtoError::Malformed("empty palette".into()));
             }
-            Palette::Indirect((0..n).map(|_| Ok(r.varint()? as u32)).collect::<Result<_>>()?)
+            Palette::Indirect(
+                (0..n)
+                    .map(|_| Ok(r.varint()? as u32))
+                    .collect::<Result<_>>()?,
+            )
         } else {
             if bits > 32 {
                 return Err(ProtoError::Malformed(format!("{bits} bits per entry")));
@@ -82,11 +92,17 @@ impl PalettedContainer {
             Palette::Direct
         };
         let n = r.len("paletted data", 4096)?;
-        let expected = if bits == 0 { 0 } else { longs_for(kind.size(), bits) };
+        let expected = if bits == 0 {
+            0
+        } else {
+            longs_for(kind.size(), bits)
+        };
         if n != expected {
             // Vanilla clients also tolerate a non-empty array for single-valued containers.
             if bits != 0 {
-                return Err(ProtoError::Malformed(format!("{kind:?}: {n} longs for {bits} bits, expected {expected}")));
+                return Err(ProtoError::Malformed(format!(
+                    "{kind:?}: {n} longs for {bits} bits, expected {expected}"
+                )));
             }
         }
         let mut data = Vec::with_capacity(expected);
@@ -96,13 +112,21 @@ impl PalettedContainer {
         if bits == 0 {
             data.clear();
         }
-        let c = PalettedContainer { kind, palette, bits, direct_bits, data };
+        let c = PalettedContainer {
+            kind,
+            palette,
+            bits,
+            direct_bits,
+            data,
+        };
         if let Palette::Indirect(p) = &c.palette {
             // Reject indices outside the palette up front so lookups never fail later.
             let len = p.len() as u32;
             for i in 0..kind.size() {
                 if c.index(i) >= len {
-                    return Err(ProtoError::Malformed(format!("palette index out of range at {i}")));
+                    return Err(ProtoError::Malformed(format!(
+                        "palette index out of range at {i}"
+                    )));
                 }
             }
         }
@@ -187,7 +211,11 @@ impl PalettedContainer {
                     return;
                 }
                 let old = *v;
-                self.repack(Palette::Indirect(vec![old, value]), self.kind.min_indirect_bits(), |_| 0);
+                self.repack(
+                    Palette::Indirect(vec![old, value]),
+                    self.kind.min_indirect_bits(),
+                    |_| 0,
+                );
                 self.set_index(i, 1);
             }
             Palette::Indirect(p) => {
@@ -216,7 +244,11 @@ impl PalettedContainer {
     /// Re-encode all entries with a new palette and width; `map` converts old index -> new index.
     fn repack(&mut self, palette: Palette, bits: u8, map: impl Fn(u32) -> u32) {
         let size = self.kind.size();
-        let old: Vec<u32> = if self.bits == 0 { vec![0; size] } else { (0..size).map(|i| self.index(i)).collect() };
+        let old: Vec<u32> = if self.bits == 0 {
+            vec![0; size]
+        } else {
+            (0..size).map(|i| self.index(i)).collect()
+        };
         self.bits = bits;
         self.palette = palette;
         self.data = vec![0; longs_for(size, bits)];

@@ -135,7 +135,8 @@ mod tests {
 
     #[test]
     fn flattens_json() {
-        let s = r#"{"translate":"multiplayer.player.joined","with":[{"text":"Steve"}],"extra":[" !"]}"#;
+        let s =
+            r#"{"translate":"multiplayer.player.joined","with":[{"text":"Steve"}],"extra":[" !"]}"#;
         assert_eq!(json_str_to_plain(s), "multiplayer.player.joined[Steve] !");
         assert_eq!(json_str_to_plain("\"plain\""), "plain");
         assert_eq!(json_str_to_plain("not json"), "not json");
@@ -148,10 +149,19 @@ mod tests {
             _ => k.to_owned(),
         };
         let s = r#"{"translate":"multiplayer.player.joined","with":[{"text":"Steve"}]}"#;
-        assert_eq!(json_str_to_plain_with(s, Some(&tr)), "Steve joined the game");
+        assert_eq!(
+            json_str_to_plain_with(s, Some(&tr)),
+            "Steve joined the game"
+        );
         let n = Nbt::Compound(vec![
-            ("translate".into(), Nbt::String("multiplayer.player.joined".into())),
-            ("with".into(), Nbt::List(8, vec![Nbt::String("Alex".into())])),
+            (
+                "translate".into(),
+                Nbt::String("multiplayer.player.joined".into()),
+            ),
+            (
+                "with".into(),
+                Nbt::List(8, vec![Nbt::String("Alex".into())]),
+            ),
         ]);
         assert_eq!(nbt_to_plain_with(&n, Some(&tr)), "Alex joined the game");
     }
@@ -160,7 +170,16 @@ mod tests {
     fn flattens_nbt() {
         let v = Nbt::Compound(vec![
             ("text".into(), Nbt::String("Hello ".into())),
-            ("extra".into(), Nbt::List(10, vec![Nbt::Compound(vec![("".into(), Nbt::String("world".into()))])])),
+            (
+                "extra".into(),
+                Nbt::List(
+                    10,
+                    vec![Nbt::Compound(vec![(
+                        "".into(),
+                        Nbt::String("world".into()),
+                    )])],
+                ),
+            ),
         ]);
         assert_eq!(nbt_to_plain(&v), "Hello world");
     }

@@ -13,7 +13,11 @@ pub enum Account {
     /// No authentication; works on servers with `online-mode=false` (and most Rust servers).
     Offline { name: String },
     /// Pre-obtained Minecraft services token.
-    Online { name: String, uuid: u128, access_token: String },
+    Online {
+        name: String,
+        uuid: u128,
+        access_token: String,
+    },
 }
 
 impl std::fmt::Debug for Account {
@@ -28,7 +32,9 @@ impl std::fmt::Debug for Account {
 
 impl Account {
     pub fn offline(name: &str) -> Self {
-        Account::Offline { name: name.to_owned() }
+        Account::Offline {
+            name: name.to_owned(),
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -60,14 +66,26 @@ pub fn validate_username(name: &str) -> Result<(), String> {
 pub const SESSION_JOIN_URL: &str = "https://sessionserver.mojang.com/session/minecraft/join";
 
 /// Tell Mojang's session server we are joining a server identified by `server_hash`.
-pub fn join_server(http: &dyn HttpClient, access_token: &str, uuid: u128, server_hash: &str) -> Result<(), String> {
+pub fn join_server(
+    http: &dyn HttpClient,
+    access_token: &str,
+    uuid: u128,
+    server_hash: &str,
+) -> Result<(), String> {
     let body = Json::Object(vec![
         ("accessToken".into(), Json::String(access_token.into())),
-        ("selectedProfile".into(), Json::String(format!("{uuid:032x}"))),
+        (
+            "selectedProfile".into(),
+            Json::String(format!("{uuid:032x}")),
+        ),
         ("serverId".into(), Json::String(server_hash.into())),
     ])
     .to_string();
-    let resp = http.send(&HttpRequest::post(SESSION_JOIN_URL, "application/json", body))?;
+    let resp = http.send(&HttpRequest::post(
+        SESSION_JOIN_URL,
+        "application/json",
+        body,
+    ))?;
     match resp.status {
         200..=299 => Ok(()),
         s => Err(format!("session server returned HTTP {s}: {}", resp.text())),
@@ -89,7 +107,11 @@ mod tests {
 
     #[test]
     fn debug_hides_token() {
-        let a = Account::Online { name: "x".into(), uuid: 1, access_token: "secret".into() };
+        let a = Account::Online {
+            name: "x".into(),
+            uuid: 1,
+            access_token: "secret".into(),
+        };
         assert!(!format!("{a:?}").contains("secret"));
     }
 }

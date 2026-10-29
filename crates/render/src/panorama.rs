@@ -53,7 +53,13 @@ const FACES: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
 fn cube_vertices() -> Vec<u8> {
     let mut out = Vec::new();
     for (c, r, u) in FACES {
-        let corner = |sx: f32, sy: f32| [c[0] + r[0] * sx + u[0] * sy, c[1] + r[1] * sx + u[1] * sy, c[2] + r[2] * sx + u[2] * sy];
+        let corner = |sx: f32, sy: f32| {
+            [
+                c[0] + r[0] * sx + u[0] * sy,
+                c[1] + r[1] * sx + u[1] * sy,
+                c[2] + r[2] * sx + u[2] * sy,
+            ]
+        };
         let quad = [
             (corner(-1.0, 1.0), [0.0, 0.0]),
             (corner(1.0, 1.0), [1.0, 0.0]),
@@ -83,17 +89,32 @@ fn mul(a: &Mat, b: &Mat) -> Mat {
 fn perspective(fovy_deg: f32, aspect: f32, near: f32, far: f32) -> Mat {
     let f = 1.0 / (fovy_deg.to_radians() / 2.0).tan();
     // Column-major, depth mapped to 0..1.
-    [[f / aspect, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]]
+    [
+        [f / aspect, 0.0, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
+        [0.0, 0.0, far / (near - far), -1.0],
+        [0.0, 0.0, near * far / (near - far), 0.0],
+    ]
 }
 
 fn rot_x(deg: f32) -> Mat {
     let (s, c) = deg.to_radians().sin_cos();
-    [[1.0, 0.0, 0.0, 0.0], [0.0, c, s, 0.0], [0.0, -s, c, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, c, s, 0.0],
+        [0.0, -s, c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 fn rot_y(deg: f32) -> Mat {
     let (s, c) = deg.to_radians().sin_cos();
-    [[c, 0.0, -s, 0.0], [0.0, 1.0, 0.0, 0.0], [s, 0.0, c, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [c, 0.0, -s, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [s, 0.0, c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 impl PanoramaPipeline {
@@ -141,7 +162,11 @@ impl PanoramaPipeline {
                 module: &module,
                 entry_point: Some("fs"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview: None,
             cache: None,
@@ -155,7 +180,10 @@ impl PanoramaPipeline {
         let uniform_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("panorama uniform"),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
         });
         let verts = cube_vertices();
         let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -164,7 +192,9 @@ impl PanoramaPipeline {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: true,
         });
-        vbuf.slice(..).get_mapped_range_mut().copy_from_slice(&verts);
+        vbuf.slice(..)
+            .get_mapped_range_mut()
+            .copy_from_slice(&verts);
         vbuf.unmap();
         PanoramaPipeline {
             pipeline,
@@ -183,26 +213,41 @@ impl PanoramaPipeline {
         self.faces.len() == 6
     }
 
-    pub fn set_faces(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, faces: [(u32, u32, &[u8]); 6]) {
+    pub fn set_faces(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        faces: [(u32, u32, &[u8]); 6],
+    ) {
         self.faces.clear();
         self._textures.clear();
         for (w, h, rgba) in faces {
             let tex = create_texture(device, queue, w, h, rgba);
             let view = tex.create_view(&Default::default());
-            self.faces.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("panorama face"),
-                layout: &self.tex_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                ],
-            }));
+            self.faces
+                .push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("panorama face"),
+                    layout: &self.tex_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                }));
             self._textures.push(tex);
         }
     }
 
     pub fn prepare(&self, queue: &wgpu::Queue, p: &PanoramaDraw, aspect: f32) {
-        let mvp = mul(&mul(&perspective(85.0, aspect, 0.05, 10.0), &rot_x(p.pitch)), &rot_y(p.yaw));
+        let mvp = mul(
+            &mul(&perspective(85.0, aspect, 0.05, 10.0), &rot_x(p.pitch)),
+            &rot_y(p.yaw),
+        );
         let flat: Vec<f32> = mvp.iter().flatten().copied().collect();
         queue.write_buffer(&self.uniform, 0, &f32s_to_bytes(&flat));
     }

@@ -71,7 +71,9 @@ impl Keys {
 
     /// `KeyboardInput.tick`: opposite keys cancel.
     pub fn movement(&self) -> Movement {
-        let axis = |pos: GameKey, neg: GameKey| (self.is_down(pos) as i32 - self.is_down(neg) as i32) as f32;
+        let axis = |pos: GameKey, neg: GameKey| {
+            (self.is_down(pos) as i32 - self.is_down(neg) as i32) as f32
+        };
         Movement {
             forward: axis(GameKey::Forward, GameKey::Back),
             left: axis(GameKey::Left, GameKey::Right),
@@ -113,8 +115,18 @@ impl Layout {
         Layout {
             stick_center: (m + r, h - m - r),
             stick_radius: r,
-            jump: Rect { x: w - m - b, y: h - m - b, w: b, h: b },
-            sneak: Rect { x: w - m - b, y: h - m - 2.0 * b - 6.0, w: b, h: b },
+            jump: Rect {
+                x: w - m - b,
+                y: h - m - b,
+                w: b,
+                h: b,
+            },
+            sneak: Rect {
+                x: w - m - b,
+                y: h - m - 2.0 * b - 6.0,
+                w: b,
+                h: b,
+            },
         }
     }
 }
@@ -178,14 +190,24 @@ impl TouchControls {
             Role::Look
         };
         self.touches.retain(|t| t.id != id);
-        self.touches.push(Touch { id, role, start: (x, y), last: (x, y), t0: t, dragged: false, long_fired: false });
+        self.touches.push(Touch {
+            id,
+            role,
+            start: (x, y),
+            last: (x, y),
+            t0: t,
+            dragged: false,
+            long_fired: false,
+        });
         if role == Role::Stick {
             self.set_knob(x, y);
         }
     }
 
     pub fn moved(&mut self, id: u64, x: f32, y: f32) {
-        let Some(i) = self.touches.iter().position(|t| t.id == id) else { return };
+        let Some(i) = self.touches.iter().position(|t| t.id == id) else {
+            return;
+        };
         let t = &mut self.touches[i];
         let (lx, ly) = t.last;
         t.last = (x, y);
@@ -203,11 +225,15 @@ impl TouchControls {
     }
 
     pub fn up(&mut self, id: u64, t: f64) {
-        let Some(i) = self.touches.iter().position(|x| x.id == id) else { return };
+        let Some(i) = self.touches.iter().position(|x| x.id == id) else {
+            return;
+        };
         let touch = self.touches.remove(i);
         match touch.role {
             Role::Stick => self.knob = (0.0, 0.0),
-            Role::Look if !touch.dragged && !touch.long_fired && t - touch.t0 < TAP_SECONDS => self.actions.push(Action::Attack),
+            Role::Look if !touch.dragged && !touch.long_fired && t - touch.t0 < TAP_SECONDS => {
+                self.actions.push(Action::Attack)
+            }
             _ => {}
         }
     }
@@ -230,7 +256,11 @@ impl TouchControls {
     /// Fire long presses that reached their time.
     pub fn update(&mut self, t: f64) {
         for touch in &mut self.touches {
-            if touch.role == Role::Look && !touch.dragged && !touch.long_fired && t - touch.t0 >= LONG_PRESS_SECONDS {
+            if touch.role == Role::Look
+                && !touch.dragged
+                && !touch.long_fired
+                && t - touch.t0 >= LONG_PRESS_SECONDS
+            {
                 touch.long_fired = true;
                 self.actions.push(Action::Use);
             }
@@ -242,7 +272,11 @@ impl TouchControls {
         let r = self.layout.stick_radius;
         let (dx, dy) = (x - cx, y - cy);
         let d = dx.hypot(dy);
-        self.knob = if d > r { (dx / d * r, dy / d * r) } else { (dx, dy) };
+        self.knob = if d > r {
+            (dx / d * r, dy / d * r)
+        } else {
+            (dx, dy)
+        };
     }
 
     pub fn knob(&self) -> (f32, f32) {
@@ -298,7 +332,11 @@ mod tests {
         k.set(GameKey::Right, true);
         let m = k.movement();
         assert_eq!((m.forward, m.left), (1.0, 0.0));
-        let t = Movement { forward: 0.5, left: -0.5, ..Default::default() };
+        let t = Movement {
+            forward: 0.5,
+            left: -0.5,
+            ..Default::default()
+        };
         assert_eq!(m.merge(t).forward, 1.0);
         assert_eq!(m.merge(t).left, -0.5);
     }
@@ -315,7 +353,10 @@ mod tests {
         assert!((m.forward - 0.5).abs() < 1e-6 && m.left == 0.0 && !m.sprint);
         c.moved(1, cx - r * 3.0, cy);
         let m = c.movement();
-        assert!((m.left - 1.0).abs() < 1e-6, "clamped to the rim, pointing left");
+        assert!(
+            (m.left - 1.0).abs() < 1e-6,
+            "clamped to the rim, pointing left"
+        );
         assert!(!m.sprint, "sprint needs forward");
         c.moved(1, cx, cy - r * 2.0);
         assert!(c.movement().sprint);

@@ -71,7 +71,12 @@ unsafe fn write_out(s: &str, buf: *mut c_char, cap: usize) -> i32 {
 /// # Safety
 /// `host` must be a valid C string; `buf` must point to `cap` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn mcc_status(host: *const c_char, port: u16, buf: *mut c_char, cap: usize) -> i32 {
+pub unsafe extern "C" fn mcc_status(
+    host: *const c_char,
+    port: u16,
+    buf: *mut c_char,
+    cap: usize,
+) -> i32 {
     let Some(host) = cstr(host) else { return -1 };
     match query_status(host, port, Duration::from_secs(5)) {
         Ok(s) => {
@@ -99,15 +104,27 @@ pub unsafe extern "C" fn mcc_status(host: *const c_char, port: u16, buf: *mut c_
 /// # Safety
 /// `host` and `name` must be valid C strings.
 #[no_mangle]
-pub unsafe extern "C" fn mcc_session_start(host: *const c_char, port: u16, name: *const c_char) -> *mut McSession {
-    let (Some(host), Some(name)) = (cstr(host), cstr(name)) else { return std::ptr::null_mut() };
-    let platform = Arc::new(QueuePlatform { lines: Mutex::new(VecDeque::new()) });
+pub unsafe extern "C" fn mcc_session_start(
+    host: *const c_char,
+    port: u16,
+    name: *const c_char,
+) -> *mut McSession {
+    let (Some(host), Some(name)) = (cstr(host), cstr(name)) else {
+        return std::ptr::null_mut();
+    };
+    let platform = Arc::new(QueuePlatform {
+        lines: Mutex::new(VecDeque::new()),
+    });
     if let Err(e) = mc_client::auth::validate_username(name) {
         platform.push(format!("ERROR: {e}"));
     }
     let cfg = SessionConfig::new(host, port, Account::offline(name));
     let session = Session::start(cfg, platform.clone());
-    Box::into_raw(Box::new(McSession { session: Mutex::new(session), platform, ended: Mutex::new(false) }))
+    Box::into_raw(Box::new(McSession {
+        session: Mutex::new(session),
+        platform,
+        ended: Mutex::new(false),
+    }))
 }
 
 /// Pop the next log line into `buf`. Returns its length, 0 if none is pending,
@@ -163,7 +180,10 @@ mod tests {
         let host = c"127.0.0.1";
         let mut buf = [0 as c_char; 256];
         // Port 1 is essentially never listening.
-        assert_eq!(unsafe { mcc_status(host.as_ptr(), 1, buf.as_mut_ptr(), buf.len()) }, -1);
+        assert_eq!(
+            unsafe { mcc_status(host.as_ptr(), 1, buf.as_mut_ptr(), buf.len()) },
+            -1
+        );
         let msg = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
         assert!(!msg.is_empty());
     }
@@ -173,6 +193,9 @@ mod tests {
         let mut buf = [0 as c_char; 4];
         let n = unsafe { write_out("aé€", buf.as_mut_ptr(), buf.len()) };
         assert_eq!(n, 3);
-        assert_eq!(unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(), "aé");
+        assert_eq!(
+            unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap(),
+            "aé"
+        );
     }
 }

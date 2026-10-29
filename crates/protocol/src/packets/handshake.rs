@@ -15,7 +15,10 @@ pub struct Handshake {
 impl Packet for Handshake {
     const ID: i32 = 0x00;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.protocol_version).string(&self.server_address).u16(self.server_port).varint(self.next_state);
+        w.varint(self.protocol_version)
+            .string(&self.server_address)
+            .u16(self.server_port)
+            .varint(self.next_state);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
         Ok(Handshake {
@@ -40,7 +43,10 @@ mod tests {
             next_state: NEXT_LOGIN,
         };
         let body = h.to_body();
-        assert_eq!(body, [&[0xFD, 0x05, 9][..], b"localhost", &[0x63, 0xDD, 0x02]].concat());
+        assert_eq!(
+            body,
+            [&[0xFD, 0x05, 9][..], b"localhost", &[0x63, 0xDD, 0x02]].concat()
+        );
         super::super::round_trip(h);
     }
 }

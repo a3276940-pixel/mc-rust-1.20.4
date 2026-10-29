@@ -1,6 +1,9 @@
 //! Configuration state (added in 1.20.2). Ids are for 1.20.3/1.20.4.
 
-use super::{empty_packet, packet_enum, scalar_packet, wrapper_packet, ClientInformation, Packet, PluginMessage};
+use super::{
+    empty_packet, packet_enum, scalar_packet, wrapper_packet, ClientInformation, Packet,
+    PluginMessage,
+};
 use crate::codec::{Reader, Result, Writer};
 use crate::nbt::{self, Nbt};
 
@@ -27,7 +30,9 @@ impl Packet for Disconnect {
         write_nbt(w, self.reason.as_ref());
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(Disconnect { reason: read_nbt(r)? })
+        Ok(Disconnect {
+            reason: read_nbt(r)?,
+        })
     }
 }
 
@@ -47,7 +52,9 @@ impl Packet for RegistryData {
         write_nbt(w, self.codec.as_ref());
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(RegistryData { codec: read_nbt(r)? })
+        Ok(RegistryData {
+            codec: read_nbt(r)?,
+        })
     }
 }
 
@@ -64,7 +71,9 @@ impl Packet for RemoveResourcePack {
         });
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(RemoveResourcePack { uuid: r.option(|r| r.uuid())? })
+        Ok(RemoveResourcePack {
+            uuid: r.option(|r| r.uuid())?,
+        })
     }
 }
 
@@ -79,7 +88,11 @@ pub struct AddResourcePack {
 
 impl AddResourcePack {
     pub(crate) fn encode_fields(&self, w: &mut Writer) {
-        w.uuid(self.uuid).string(&self.url).string(&self.hash).bool(self.forced).bool(self.prompt.is_some());
+        w.uuid(self.uuid)
+            .string(&self.url)
+            .string(&self.hash)
+            .bool(self.forced)
+            .bool(self.prompt.is_some());
         if let Some(p) = &self.prompt {
             write_nbt(w, Some(p));
         }
@@ -112,7 +125,9 @@ impl Packet for FeatureFlags {
     }
     fn decode(r: &mut Reader) -> Result<Self> {
         let n = r.len("feature flags", 1024)?;
-        Ok(FeatureFlags { flags: (0..n).map(|_| r.identifier()).collect::<Result<_>>()? })
+        Ok(FeatureFlags {
+            flags: (0..n).map(|_| r.identifier()).collect::<Result<_>>()?,
+        })
     }
 }
 
@@ -128,7 +143,9 @@ impl Packet for UpdateTags {
         w.bytes(&self.raw);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(UpdateTags { raw: r.rest().to_vec() })
+        Ok(UpdateTags {
+            raw: r.rest().to_vec(),
+        })
     }
 }
 
@@ -167,7 +184,10 @@ impl ResourcePackResponse {
         w.uuid(self.uuid).varint(self.result);
     }
     pub(crate) fn decode_fields(r: &mut Reader) -> Result<Self> {
-        Ok(ResourcePackResponse { uuid: r.uuid()?, result: r.varint()? })
+        Ok(ResourcePackResponse {
+            uuid: r.uuid()?,
+            result: r.varint()?,
+        })
     }
 }
 
@@ -193,12 +213,17 @@ mod tests {
     #[test]
     fn round_trips() {
         round_trip(CPluginMessage(PluginMessage::brand("vanilla")));
-        round_trip(Disconnect { reason: Some(Nbt::String("kicked".into())) });
+        round_trip(Disconnect {
+            reason: Some(Nbt::String("kicked".into())),
+        });
         round_trip(FinishConfiguration);
         round_trip(CKeepAlive(i64::MAX));
         round_trip(Ping(-1));
         round_trip(RegistryData {
-            codec: Some(Nbt::Compound(vec![("minecraft:dimension_type".into(), Nbt::Compound(vec![]))])),
+            codec: Some(Nbt::Compound(vec![(
+                "minecraft:dimension_type".into(),
+                Nbt::Compound(vec![]),
+            )])),
         });
         round_trip(RemoveResourcePack { uuid: None });
         round_trip(RemoveResourcePack { uuid: Some(99) });
@@ -209,13 +234,18 @@ mod tests {
             forced: true,
             prompt: Some(Nbt::String("please".into())),
         }));
-        round_trip(FeatureFlags { flags: vec!["minecraft:vanilla".into()] });
+        round_trip(FeatureFlags {
+            flags: vec!["minecraft:vanilla".into()],
+        });
         round_trip(UpdateTags { raw: vec![0] });
         round_trip(SClientInformation(ClientInformation::default()));
         round_trip(SPluginMessage(PluginMessage::brand("rust")));
         round_trip(FinishConfigurationAck);
         round_trip(SKeepAlive(3));
         round_trip(Pong(4));
-        round_trip(SResourcePackResponse(ResourcePackResponse { uuid: 7, result: PACK_DECLINED }));
+        round_trip(SResourcePackResponse(ResourcePackResponse {
+            uuid: 7,
+            result: PACK_DECLINED,
+        }));
     }
 }

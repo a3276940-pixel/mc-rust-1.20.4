@@ -55,10 +55,19 @@ impl WorldView {
         );
         let a = &models.atlas.image;
         renderer.init_world(a.width, a.height, &a.rgba, mc_mesh::atlas::CELL);
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, 4);
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| n.get().saturating_sub(1))
+            .clamp(1, 4);
         let workers = MeshWorkers::new(models.clone(), threads);
         let colors = Arc::new(models.biome_colors(&[mc_world::BiomeClimate::default()]));
-        WorldView { models, workers, generation: 0, pending: HashSet::new(), colors, stats: MeshStats::default() }
+        WorldView {
+            models,
+            workers,
+            generation: 0,
+            pending: HashSet::new(),
+            colors,
+            stats: MeshStats::default(),
+        }
     }
 
     /// New world (join, respawn, dimension change, disconnect): drop all meshes.
@@ -95,7 +104,11 @@ impl WorldView {
             .pending
             .iter()
             .copied()
-            .filter(|&(x, z)| [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|(dx, dz)| world.chunk(x + dx, z + dz).is_some()))
+            .filter(|&(x, z)| {
+                [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                    .iter()
+                    .all(|(dx, dz)| world.chunk(x + dx, z + dz).is_some())
+            })
             .collect();
         ready.sort_by_key(|&(x, z)| (x - center.0).pow(2) + (z - center.1).pow(2));
         let (min_sy, count) = (world.shape.min_y >> 4, world.shape.sections() as i32);
@@ -112,7 +125,12 @@ impl WorldView {
                     continue;
                 }
                 if let Some(n) = world.neighborhood(x, sy, z) {
-                    self.workers.submit(MeshJob { key, neighborhood: n, colors: self.colors.clone(), generation: self.generation });
+                    self.workers.submit(MeshJob {
+                        key,
+                        neighborhood: n,
+                        colors: self.colors.clone(),
+                        generation: self.generation,
+                    });
                     self.stats.in_flight += 1;
                     budget = budget.saturating_sub(1);
                 }
@@ -152,21 +170,41 @@ fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
 /// yaw 0 faces south (+Z), 90 west; positive pitch looks down).
 pub fn view_proj(yaw: f32, pitch: f32, aspect: f32, fov_y: f32, far: f32) -> Mat4 {
     let (yaw, pitch) = (yaw.to_radians(), pitch.clamp(-89.9, 89.9).to_radians());
-    let f = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
+    let f = [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ];
     // Right-handed look-at from the origin: the camera looks down its -Z.
     let z = [-f[0], -f[1], -f[2]];
     let up = [0.0, 1.0, 0.0];
-    let cross = |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
     let norm = |v: [f32; 3]| {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-6);
         [v[0] / l, v[1] / l, v[2] / l]
     };
     let x = norm(cross(up, z));
     let y = cross(z, x);
-    let view = [[x[0], y[0], z[0], 0.0], [x[1], y[1], z[1], 0.0], [x[2], y[2], z[2], 0.0], [0.0, 0.0, 0.0, 1.0]];
+    let view = [
+        [x[0], y[0], z[0], 0.0],
+        [x[1], y[1], z[1], 0.0],
+        [x[2], y[2], z[2], 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
     let near = 0.05;
     let t = 1.0 / (fov_y.to_radians() / 2.0).tan();
-    let proj = [[t / aspect, 0.0, 0.0, 0.0], [0.0, t, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]];
+    let proj = [
+        [t / aspect, 0.0, 0.0, 0.0],
+        [0.0, t, 0.0, 0.0],
+        [0.0, 0.0, far / (near - far), -1.0],
+        [0.0, 0.0, near * far / (near - far), 0.0],
+    ];
     mul(&proj, &view)
 }
 
@@ -179,11 +217,32 @@ pub fn outline_boxes(world: &World, pos: [i32; 3], eye: [f64; 3]) -> Vec<[f32; 6
         origin = [origin[0] + o[0], origin[1] + o[1], origin[2] + o[2]];
     }
     let rel = |a: usize, v: f64| (origin[a] + v - eye[a]) as f32;
-    state.outline_shape().boxes.iter().map(|b| [rel(0, b[0]), rel(1, b[1]), rel(2, b[2]), rel(0, b[3]), rel(1, b[4]), rel(2, b[5])]).collect()
+    state
+        .outline_shape()
+        .boxes
+        .iter()
+        .map(|b| {
+            [
+                rel(0, b[0]),
+                rel(1, b[1]),
+                rel(2, b[2]),
+                rel(0, b[3]),
+                rel(1, b[4]),
+                rel(2, b[5]),
+            ]
+        })
+        .collect()
 }
 
 /// Vanilla fog: ends at the render distance, starts up to 64 blocks before it.
-pub fn world_frame(eye: [f64; 3], yaw: f32, pitch: f32, aspect: f32, render_distance: i32, sky: u32) -> WorldFrame {
+pub fn world_frame(
+    eye: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    aspect: f32,
+    render_distance: i32,
+    sky: u32,
+) -> WorldFrame {
     let end = render_distance as f32 * 16.0;
     let start = end - (end / 10.0).clamp(4.0, 64.0);
     let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
@@ -212,7 +271,10 @@ mod tests {
     fn yaw_zero_looks_south() {
         let m = view_proj(0.0, 0.0, 1.0, 70.0, 100.0);
         let ahead = project(&m, [0.0, 0.0, 10.0]);
-        assert!(ahead[0].abs() < 1e-4 && ahead[1].abs() < 1e-4, "south is screen center: {ahead:?}");
+        assert!(
+            ahead[0].abs() < 1e-4 && ahead[1].abs() < 1e-4,
+            "south is screen center: {ahead:?}"
+        );
         assert!((0.0..1.0).contains(&ahead[2]));
         // East (+X) is on the left when facing south.
         assert!(project(&m, [5.0, 0.0, 10.0])[0] < 0.0);

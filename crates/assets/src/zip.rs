@@ -69,10 +69,21 @@ impl Zip {
             let comment_len = u16le(&cd, p + 32) as usize;
             let local_header = u32le(&cd, p + 42) as u64;
             let name = String::from_utf8_lossy(&cd[p + 46..p + 46 + name_len]).into_owned();
-            entries.insert(name, Entry { method, compressed, size, local_header });
+            entries.insert(
+                name,
+                Entry {
+                    method,
+                    compressed,
+                    size,
+                    local_header,
+                },
+            );
             p += 46 + name_len + extra_len + comment_len;
         }
-        Ok(Zip { file: Mutex::new(file), entries })
+        Ok(Zip {
+            file: Mutex::new(file),
+            entries,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -92,7 +103,10 @@ impl Zip {
     }
 
     pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {
-        let e = *self.entries.get(name).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?;
+        let e = *self
+            .entries
+            .get(name)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name.to_owned()))?;
         if e.size > 64 << 20 {
             return Err(bad("entry too large"));
         }
@@ -123,11 +137,18 @@ mod tests {
 
     /// Build a two-entry zip (one stored, one deflated) by hand.
     fn make_zip() -> Vec<u8> {
-        let files: [(&str, &[u8], bool); 2] = [("a.txt", b"hello", false), ("dir/b.txt", b"deflate me deflate me deflate me", true)];
+        let files: [(&str, &[u8], bool); 2] = [
+            ("a.txt", b"hello", false),
+            ("dir/b.txt", b"deflate me deflate me deflate me", true),
+        ];
         let mut out = Vec::new();
         let mut cd = Vec::new();
         for (name, data, deflate) in files {
-            let body = if deflate { miniz_oxide::deflate::compress_to_vec(data, 6) } else { data.to_vec() };
+            let body = if deflate {
+                miniz_oxide::deflate::compress_to_vec(data, 6)
+            } else {
+                data.to_vec()
+            };
             let offset = out.len() as u32;
             let method: u16 = if deflate { 8 } else { 0 };
             out.extend(0x0403_4b50u32.to_le_bytes());
@@ -172,7 +193,10 @@ mod tests {
         let z = Zip::open(&path).unwrap();
         assert_eq!(z.len(), 2);
         assert_eq!(z.read("a.txt").unwrap(), b"hello");
-        assert_eq!(z.read("dir/b.txt").unwrap(), b"deflate me deflate me deflate me");
+        assert_eq!(
+            z.read("dir/b.txt").unwrap(),
+            b"deflate me deflate me deflate me"
+        );
         assert!(z.read("missing").is_err());
         std::fs::remove_dir_all(&dir).ok();
     }

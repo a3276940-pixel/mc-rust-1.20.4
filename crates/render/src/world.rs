@@ -106,7 +106,11 @@ struct FreeList {
 
 impl FreeList {
     fn new(cap: u32) -> FreeList {
-        FreeList { cap, free: vec![(0, cap)], used: 0 }
+        FreeList {
+            cap,
+            free: vec![(0, cap)],
+            used: 0,
+        }
     }
 
     fn alloc(&mut self, n: u32) -> Option<u32> {
@@ -162,14 +166,21 @@ struct Arena {
 
 impl Arena {
     fn new(device: &wgpu::Device, label: &'static str, unit: u64, cap: u32) -> Arena {
-        Arena { buf: Self::buffer(device, label, unit * cap as u64), label, unit, list: FreeList::new(cap) }
+        Arena {
+            buf: Self::buffer(device, label, unit * cap as u64),
+            label,
+            unit,
+            list: FreeList::new(cap),
+        }
     }
 
     fn buffer(device: &wgpu::Device, label: &'static str, size: u64) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
     }
@@ -179,7 +190,9 @@ impl Arena {
         let cap = (old + old / 2).max(old + need);
         let buf = Self::buffer(device, self.label, cap as u64 * self.unit);
         // Pending queue writes to the old buffer land before this copy executes.
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(self.label) });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some(self.label),
+        });
         enc.copy_buffer_to_buffer(&self.buf, 0, &buf, 0, old as u64 * self.unit);
         queue.submit([enc.finish()]);
         self.list.grow(cap);
@@ -187,7 +200,12 @@ impl Arena {
     }
 
     /// Allocate and fill a range; `None` for empty data.
-    fn put(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> Option<(u32, u32)> {
+    fn put(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bytes: &[u8],
+    ) -> Option<(u32, u32)> {
         let n = (bytes.len() as u64 / self.unit) as u32;
         if n == 0 {
             return None;
@@ -208,7 +226,10 @@ impl Arena {
     }
 
     fn bytes(&self) -> (usize, usize) {
-        ((self.list.used as u64 * self.unit) as usize, (self.list.cap as u64 * self.unit) as usize)
+        (
+            (self.list.used as u64 * self.unit) as usize,
+            (self.list.cap as u64 * self.unit) as usize,
+        )
     }
 }
 
@@ -414,7 +435,13 @@ fn fs_line() -> @location(0) vec4<f32> {
 "#;
 
 impl WorldRenderer {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, atlas: (u32, u32, &[u8]), cell_px: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        atlas: (u32, u32, &[u8]),
+        cell_px: u32,
+    ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -425,7 +452,11 @@ impl WorldRenderer {
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -472,9 +503,18 @@ impl WorldRenderer {
             label: Some("world"),
             layout: &layout_bg,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -492,12 +532,26 @@ impl WorldRenderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Uint32x3],
         }];
-        let make = |vs: &str, buffers: &[wgpu::VertexBufferLayout], fs: &str, blend: Option<wgpu::BlendState>, depth_write: bool, cull: Option<wgpu::Face>| {
+        let make = |vs: &str,
+                    buffers: &[wgpu::VertexBufferLayout],
+                    fs: &str,
+                    blend: Option<wgpu::BlendState>,
+                    depth_write: bool,
+                    cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(fs),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers },
-                primitive: wgpu::PrimitiveState { cull_mode: cull, front_face: wgpu::FrontFace::Ccw, ..Default::default() },
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: cull,
+                    front_face: wgpu::FrontFace::Ccw,
+                    ..Default::default()
+                },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: depth_write,
@@ -510,7 +564,11 @@ impl WorldRenderer {
                     module: &module,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 multiview: None,
                 cache: None,
@@ -518,27 +576,58 @@ impl WorldRenderer {
         };
         // Cutout geometry (plants, leaves) is often single-sided in models; draw both sides.
         let face_pipelines = [
-            make("vs_face", &face_layout, "fs_solid", None, true, Some(wgpu::Face::Back)),
+            make(
+                "vs_face",
+                &face_layout,
+                "fs_solid",
+                None,
+                true,
+                Some(wgpu::Face::Back),
+            ),
             make("vs_face", &face_layout, "fs_cutout", None, true, None),
         ];
         let quad_pipelines = [
-            make("vs_quad", &quad_layout, "fs_solid", None, true, Some(wgpu::Face::Back)),
+            make(
+                "vs_quad",
+                &quad_layout,
+                "fs_solid",
+                None,
+                true,
+                Some(wgpu::Face::Back),
+            ),
             make("vs_quad", &quad_layout, "fs_cutout", None, true, None),
-            make("vs_quad", &quad_layout, "fs_translucent", Some(wgpu::BlendState::ALPHA_BLENDING), false, None),
+            make(
+                "vs_quad",
+                &quad_layout,
+                "fs_translucent",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
+                None,
+            ),
         ];
         let line_layout = [wgpu::VertexBufferLayout {
             array_stride: 24,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
         }];
-        let line_pipeline = make("vs_line", &line_layout, "fs_line", Some(wgpu::BlendState::ALPHA_BLENDING), false, None);
+        let line_pipeline = make(
+            "vs_line",
+            &line_layout,
+            "fs_line",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            false,
+            None,
+        );
         let line_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("outline edges"),
             size: 24 * 12 * 16,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let entity_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("entities"), source: wgpu::ShaderSource::Wgsl(ENTITY_SHADER.into()) });
+        let entity_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("entities"),
+            source: wgpu::ShaderSource::Wgsl(ENTITY_SHADER.into()),
+        });
         let entity_tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("entity texture"),
             entries: &[
@@ -641,17 +730,31 @@ impl WorldRenderer {
     }
 
     /// Upload an entity texture; the id goes in `EntityBatch::texture`.
-    pub fn upload_entity_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> u32 {
+    pub fn upload_entity_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) -> u32 {
         let tex = crate::gui::create_texture(device, queue, w, h, rgba);
         let view = tex.create_view(&Default::default());
-        self.entity_textures.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("entity texture"),
-            layout: &self.entity_tex_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.entity_sampler) },
-            ],
-        }));
+        self.entity_textures
+            .push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("entity texture"),
+                layout: &self.entity_tex_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.entity_sampler),
+                    },
+                ],
+            }));
         (self.entity_textures.len() - 1) as u32
     }
 
@@ -664,13 +767,21 @@ impl WorldRenderer {
         })
     }
 
-    fn offsets_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buf: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn offsets_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("section offsets"),
             layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: buf, offset: 0, size: wgpu::BufferSize::new(16) }),
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: buf,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(16),
+                }),
             }],
         })
     }
@@ -703,7 +814,12 @@ impl WorldRenderer {
     }
 
     pub fn remove_chunk(&mut self, cx: i32, cz: i32) {
-        let keys: Vec<_> = self.sections.keys().filter(|k| k.0 == cx && k.2 == cz).copied().collect();
+        let keys: Vec<_> = self
+            .sections
+            .keys()
+            .filter(|k| k.0 == cx && k.2 == cz)
+            .copied()
+            .collect();
         for k in keys {
             self.remove_section(k);
         }
@@ -725,7 +841,11 @@ impl WorldRenderer {
         if !matches!(self.depth, Some((_, dw, dh)) if dw == w && dh == h) {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("depth"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -743,7 +863,14 @@ impl WorldRenderer {
 
     /// Cull, sort and write per-frame data. Returns the draw order back to front as
     /// (section key, dynamic offset of its camera-relative position).
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, f: &WorldFrame, w: u32, h: u32) -> Vec<((i32, i32, i32), u32)> {
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        f: &WorldFrame,
+        w: u32,
+        h: u32,
+    ) -> Vec<((i32, i32, i32), u32)> {
         let mut u = Vec::with_capacity(24);
         u.extend(f.view_proj.iter().flatten());
         u.extend([f.fog_color[0], f.fog_color[1], f.fog_color[2], 1.0]);
@@ -765,7 +892,9 @@ impl WorldRenderer {
                 let c = [o[0] + 8.0, o[1] + 8.0, o[2] + 8.0];
                 let dist2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
                 let far = f.fog_end + 14.0;
-                if dist2 > far * far || !aabb_visible(&planes, o, [o[0] + 16.0, o[1] + 16.0, o[2] + 16.0]) {
+                if dist2 > far * far
+                    || !aabb_visible(&planes, o, [o[0] + 16.0, o[1] + 16.0, o[2] + 16.0])
+                {
                     return None;
                 }
                 Some((k, o, dist2))
@@ -789,8 +918,27 @@ impl WorldRenderer {
         // Outline edges: 12 per box.
         let mut edges: Vec<f32> = Vec::new();
         for b in f.outline.iter().take(16) {
-            let c = |i: usize| [if i & 1 != 0 { b[3] } else { b[0] }, if i & 2 != 0 { b[4] } else { b[1] }, if i & 4 != 0 { b[5] } else { b[2] }];
-            for (i, j) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            let c = |i: usize| {
+                [
+                    if i & 1 != 0 { b[3] } else { b[0] },
+                    if i & 2 != 0 { b[4] } else { b[1] },
+                    if i & 4 != 0 { b[5] } else { b[2] },
+                ]
+            };
+            for (i, j) in [
+                (0, 1),
+                (2, 3),
+                (4, 5),
+                (6, 7),
+                (0, 2),
+                (1, 3),
+                (4, 6),
+                (5, 7),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
+            ] {
                 edges.extend(c(i));
                 edges.extend(c(j));
             }
@@ -808,9 +956,14 @@ impl WorldRenderer {
             });
         }
         let mut at = 0u64;
-        for b in f.entities.iter().filter(|b| !b.vertices.is_empty() && (b.texture as usize) < self.entity_textures.len()) {
+        for b in f
+            .entities
+            .iter()
+            .filter(|b| !b.vertices.is_empty() && (b.texture as usize) < self.entity_textures.len())
+        {
             queue.write_buffer(&self.entity_buf, at, &b.vertices);
-            self.entity_draws.push((b.texture, (at / 24) as u32, (b.vertices.len() / 24) as u32));
+            self.entity_draws
+                .push((b.texture, (at / 24) as u32, (b.vertices.len() / 24) as u32));
             at += b.vertices.len() as u64;
         }
         if !edges.is_empty() {
@@ -828,7 +981,11 @@ impl WorldRenderer {
             .flat_map(|s| s.faces.iter().chain(&s.quads).flatten())
             .map(|r| r.1 as usize)
             .sum();
-        visible.iter().enumerate().map(|(i, v)| (v.0, (i as u64 * self.offset_stride) as u32)).collect()
+        visible
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.0, (i as u64 * self.offset_stride) as u32))
+            .collect()
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, order: &[((i32, i32, i32), u32)]) {
@@ -852,7 +1009,9 @@ impl WorldRenderer {
             }
             // Opaque layers front to back helps early depth rejection; translucent back to front.
             let sections = || -> Box<dyn Iterator<Item = (&GpuSection, u32)>> {
-                let it = order.iter().filter_map(|(k, off)| self.sections.get(k).map(|s| (s, *off)));
+                let it = order
+                    .iter()
+                    .filter_map(|(k, off)| self.sections.get(k).map(|s| (s, *off)));
                 if layer == 2 {
                     Box::new(it)
                 } else {
@@ -929,12 +1088,29 @@ mod tests {
         // Identity-ish perspective looking down -Z (column-major).
         let f = 1.0 / (35f32.to_radians()).tan();
         let (near, far) = (0.05f32, 500.0f32);
-        let m = [[f, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]];
+        let m = [
+            [f, 0.0, 0.0, 0.0],
+            [0.0, f, 0.0, 0.0],
+            [0.0, 0.0, far / (near - far), -1.0],
+            [0.0, 0.0, near * far / (near - far), 0.0],
+        ];
         let p = frustum_planes(&m);
-        assert!(aabb_visible(&p, [-1.0, -1.0, -20.0], [1.0, 1.0, -18.0]), "in front");
-        assert!(!aabb_visible(&p, [-1.0, -1.0, 18.0], [1.0, 1.0, 20.0]), "behind");
-        assert!(!aabb_visible(&p, [200.0, -1.0, -20.0], [210.0, 1.0, -18.0]), "far right");
-        assert!(aabb_visible(&p, [-8.0, -8.0, -8.0], [8.0, 8.0, 8.0]), "around the camera");
+        assert!(
+            aabb_visible(&p, [-1.0, -1.0, -20.0], [1.0, 1.0, -18.0]),
+            "in front"
+        );
+        assert!(
+            !aabb_visible(&p, [-1.0, -1.0, 18.0], [1.0, 1.0, 20.0]),
+            "behind"
+        );
+        assert!(
+            !aabb_visible(&p, [200.0, -1.0, -20.0], [210.0, 1.0, -18.0]),
+            "far right"
+        );
+        assert!(
+            aabb_visible(&p, [-8.0, -8.0, -8.0], [8.0, 8.0, 8.0]),
+            "around the camera"
+        );
     }
 
     #[test]
@@ -950,7 +1126,11 @@ mod tests {
         l.free(30, 20);
         l.free(a, 30);
         l.free(c, 30);
-        assert_eq!(l.free, vec![(0, 100)], "neighbours merge back into one range");
+        assert_eq!(
+            l.free,
+            vec![(0, 100)],
+            "neighbours merge back into one range"
+        );
         assert_eq!(l.used, 0);
         l.alloc(100).unwrap();
         l.grow(250);

@@ -53,9 +53,21 @@ impl Pose {
 /// Packets the tick wants sent, in order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outgoing {
-    Position { pos: Vec3, on_ground: bool },
-    PositionRotation { pos: Vec3, yaw: f32, pitch: f32, on_ground: bool },
-    Rotation { yaw: f32, pitch: f32, on_ground: bool },
+    Position {
+        pos: Vec3,
+        on_ground: bool,
+    },
+    PositionRotation {
+        pos: Vec3,
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    },
+    Rotation {
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    },
     OnGround(bool),
     /// Player Command action (see `mc_protocol::packets::play::PlayerCommand`).
     Command(i32),
@@ -83,7 +95,14 @@ pub struct Abilities {
 
 impl Default for Abilities {
     fn default() -> Self {
-        Abilities { invulnerable: false, flying: false, may_fly: false, instabuild: false, flying_speed: 0.05, walking_speed: 0.1 }
+        Abilities {
+            invulnerable: false,
+            flying: false,
+            may_fly: false,
+            instabuild: false,
+            flying_speed: 0.05,
+            walking_speed: 0.1,
+        }
     }
 }
 
@@ -153,8 +172,17 @@ fn horizontal_sqr(v: Vec3) -> f64 {
     v[0] * v[0] + v[2] * v[2]
 }
 
-const CLIMBABLE: [&str; 9] =
-    ["ladder", "vine", "scaffolding", "weeping_vines", "weeping_vines_plant", "twisting_vines", "twisting_vines_plant", "cave_vines", "cave_vines_plant"];
+const CLIMBABLE: [&str; 9] = [
+    "ladder",
+    "vine",
+    "scaffolding",
+    "weeping_vines",
+    "weeping_vines_plant",
+    "twisting_vines",
+    "twisting_vines_plant",
+    "cave_vines",
+    "cave_vines_plant",
+];
 
 impl Player {
     pub fn new(pos: Vec3, yaw: f32, pitch: f32) -> Player {
@@ -218,7 +246,10 @@ impl Player {
     fn box_for(&self, pose: Pose, pos: Vec3) -> Aabb {
         let (w, h, _) = pose.dimensions();
         let f = (w / 2.0) as f64;
-        Aabb::new([pos[0] - f, pos[1], pos[2] - f], [pos[0] + f, pos[1] + h as f64, pos[2] + f])
+        Aabb::new(
+            [pos[0] - f, pos[1], pos[2] - f],
+            [pos[0] + f, pos[1] + h as f64, pos[2] + f],
+        )
     }
 
     pub fn bounding_box(&self) -> Aabb {
@@ -226,7 +257,11 @@ impl Player {
     }
 
     fn block_position(&self) -> [i32; 3] {
-        [mth::floor(self.pos[0]), mth::floor(self.pos[1]), mth::floor(self.pos[2])]
+        [
+            mth::floor(self.pos[0]),
+            mth::floor(self.pos[1]),
+            mth::floor(self.pos[2]),
+        ]
     }
 
     fn state(level: &dyn Level, p: [i32; 3]) -> BlockState {
@@ -290,7 +325,8 @@ impl Player {
         self.sprinting = sprinting;
         self.speed_modifiers.retain(|m| m.0 != SPRINT_MODIFIER);
         if sprinting {
-            self.speed_modifiers.push((SPRINT_MODIFIER, 0.3f32 as f64, 2));
+            self.speed_modifiers
+                .push((SPRINT_MODIFIER, 0.3f32 as f64, 2));
         }
     }
 
@@ -322,9 +358,22 @@ impl Player {
                 self.old_pos[a] = p[a];
             }
         }
-        self.pitch = if relative & 16 != 0 { self.pitch + pitch } else { pitch };
-        self.yaw = if relative & 8 != 0 { self.yaw + yaw } else { yaw };
-        Outgoing::PositionRotation { pos: self.pos, yaw: self.yaw, pitch: self.pitch, on_ground: false }
+        self.pitch = if relative & 16 != 0 {
+            self.pitch + pitch
+        } else {
+            pitch
+        };
+        self.yaw = if relative & 8 != 0 {
+            self.yaw + yaw
+        } else {
+            yaw
+        };
+        Outgoing::PositionRotation {
+            pos: self.pos,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            on_ground: false,
+        }
     }
 
     /// One client tick (20 per second). Returns the packets to send. Does nothing while the
@@ -355,19 +404,30 @@ impl Player {
         self.water_height = 0.0;
         self.lava_height = 0.0;
         self.update_in_water_state(level);
-        let lava_scale = if self.ultra_warm { 0.007 } else { 0.0023333333333333335 };
+        let lava_scale = if self.ultra_warm {
+            0.007
+        } else {
+            0.0023333333333333335
+        };
         self.update_fluid(level, FluidKind::Lava, lava_scale);
         // updateFluidOnEyes
         self.was_eye_in_water = self.eye_in_water;
         let eye = self.pos[1] + self.eye_height() as f64 - 0.11111111f32 as f64;
-        let p = [mth::floor(self.pos[0]), mth::floor(eye), mth::floor(self.pos[2])];
-        self.eye_in_water = collision::fluid_at(level, p)
-            .is_some_and(|f| f.kind == FluidKind::Water && (p[1] as f32 + collision::fluid_height(level, p, &f)) as f64 > eye);
+        let p = [
+            mth::floor(self.pos[0]),
+            mth::floor(eye),
+            mth::floor(self.pos[2]),
+        ];
+        self.eye_in_water = collision::fluid_at(level, p).is_some_and(|f| {
+            f.kind == FluidKind::Water
+                && (p[1] as f32 + collision::fluid_height(level, p, &f)) as f64 > eye
+        });
         // updateSwimming
         if self.swimming {
             self.swimming = self.sprinting && self.is_in_water();
         } else {
-            let feet_water = collision::fluid_at(level, self.block_position()).is_some_and(|f| f.kind == FluidKind::Water);
+            let feet_water = collision::fluid_at(level, self.block_position())
+                .is_some_and(|f| f.kind == FluidKind::Water);
             self.swimming = self.sprinting && self.is_under_water() && feet_water;
         }
         if self.is_in_lava() {
@@ -408,7 +468,9 @@ impl Player {
             for y in mth::floor(b.min[1])..mth::ceil(b.max[1]) {
                 for z in mth::floor(b.min[2])..mth::ceil(b.max[2]) {
                     let p = [x, y, z];
-                    let Some(f) = collision::fluid_at(level, p).filter(|f| f.kind == kind) else { continue };
+                    let Some(f) = collision::fluid_at(level, p).filter(|f| f.kind == kind) else {
+                        continue;
+                    };
                     let top = (y as f32 + collision::fluid_height(level, p, &f)) as f64;
                     if top >= b.min[1] {
                         touching = true;
@@ -430,7 +492,10 @@ impl Player {
                 flow = flow.map(|c| c * (1.0 / count as f64));
             }
             flow = flow.map(|c| c * scale);
-            if self.vel[0].abs() < 0.003 && self.vel[2].abs() < 0.003 && length_sqr(flow).sqrt() < 0.0045000000000000005 {
+            if self.vel[0].abs() < 0.003
+                && self.vel[2].abs() < 0.003
+                && length_sqr(flow).sqrt() < 0.0045000000000000005
+            {
                 flow = collision::normalize(flow).map(|c| c * 0.0045000000000000005);
             }
             self.vel = add(self.vel, flow);
@@ -483,8 +548,13 @@ impl Player {
             && self.can_enter_pose(Pose::Crouching, level)
             && (self.input.shift || !self.can_enter_pose(Pose::Standing, level));
         // KeyboardInput.tick
-        let moving_slowly = self.is_crouching() || (self.pose == Pose::Swimming && !self.is_in_water());
-        self.input = Input { forward: input.forward.clamp(-1.0, 1.0), left: input.left.clamp(-1.0, 1.0), ..*input };
+        let moving_slowly =
+            self.is_crouching() || (self.pose == Pose::Swimming && !self.is_in_water());
+        self.input = Input {
+            forward: input.forward.clamp(-1.0, 1.0),
+            left: input.left.clamp(-1.0, 1.0),
+            ..*input
+        };
         if moving_slowly {
             self.input.left *= 0.3;
             self.input.forward *= 0.3;
@@ -513,7 +583,9 @@ impl Player {
         }
         if self.sprinting {
             let no_forward = !self.input.has_forward_impulse() || !self.has_enough_food();
-            let stop = no_forward || (self.horizontal_collision && !self.minor_horizontal_collision) || (self.is_in_water() && !self.is_under_water());
+            let stop = no_forward
+                || (self.horizontal_collision && !self.minor_horizontal_collision)
+                || (self.is_in_water() && !self.is_under_water());
             if self.swimming {
                 if (!self.on_ground && !self.input.shift && no_forward) || !self.is_in_water() {
                     self.set_sprinting(false);
@@ -533,7 +605,11 @@ impl Player {
                     self.jump_trigger_time = 7;
                 } else if !self.swimming {
                     self.abilities.flying = !self.abilities.flying;
-                    out.push(Outgoing::Abilities(if self.abilities.flying { 2 } else { 0 }));
+                    out.push(Outgoing::Abilities(if self.abilities.flying {
+                        2
+                    } else {
+                        0
+                    }));
                     self.jump_trigger_time = 0;
                 }
             }
@@ -572,7 +648,9 @@ impl Player {
         for (d, along) in [([-1, 0], d0), ([1, 0], d0), ([0, -1], d1), ([0, 1], d1)] {
             let positive = d[0] + d[1] > 0;
             let dist = if positive { 1.0 - along } else { along };
-            if dist < best.map_or(f64::MAX, |b| b.1) && !self.suffocates_at(level, [bp[0] + d[0], bp[1], bp[2] + d[1]]) {
+            if dist < best.map_or(f64::MAX, |b| b.1)
+                && !self.suffocates_at(level, [bp[0] + d[0], bp[1], bp[2] + d[1]])
+            {
                 best = Some((d, dist));
             }
         }
@@ -587,7 +665,11 @@ impl Player {
 
     fn suffocates_at(&self, level: &dyn Level, p: [i32; 3]) -> bool {
         let b = self.bounding_box();
-        let area = Aabb::new([p[0] as f64, b.min[1], p[2] as f64], [p[0] as f64 + 1.0, b.max[1], p[2] as f64 + 1.0]).deflate(1.0e-7);
+        let area = Aabb::new(
+            [p[0] as f64, b.min[1], p[2] as f64],
+            [p[0] as f64 + 1.0, b.max[1], p[2] as f64 + 1.0],
+        )
+        .deflate(1.0e-7);
         collision::collides_with_suffocating(level, &area)
     }
 
@@ -606,12 +688,17 @@ impl Player {
         self.zza = self.input.forward;
         self.jumping = self.input.jump;
         if self.jumping && self.is_affected_by_fluids() {
-            let d3 = if self.is_in_lava() { self.lava_height } else { self.water_height };
+            let d3 = if self.is_in_lava() {
+                self.lava_height
+            } else {
+                self.water_height
+            };
             let in_water = self.is_in_water() && d3 > 0.0;
             let threshold = self.fluid_jump_threshold();
             if !in_water || (self.on_ground && d3 <= threshold) {
                 if !self.is_in_lava() || (self.on_ground && d3 <= threshold) {
-                    if (self.on_ground || (in_water && d3 <= threshold)) && self.no_jump_delay == 0 {
+                    if (self.on_ground || (in_water && d3 <= threshold)) && self.no_jump_delay == 0
+                    {
                         self.jump_from_ground(level);
                         self.no_jump_delay = 10;
                     }
@@ -631,7 +718,9 @@ impl Player {
 
     fn block_jump_factor(&self, level: &dyn Level) -> f32 {
         let f = self.feet_state(level).block_physics().jump_factor;
-        let f1 = Self::state(level, self.below_affecting_movement(level)).block_physics().jump_factor;
+        let f1 = Self::state(level, self.below_affecting_movement(level))
+            .block_physics()
+            .jump_factor;
         if f as f64 == 1.0 {
             f1
         } else {
@@ -653,7 +742,11 @@ impl Player {
         if self.swimming {
             let look_y = (-mth::sin(self.pitch * DEG_TO_RAD)) as f64;
             let d4 = if look_y < -0.2 { 0.085 } else { 0.06 };
-            let head = [mth::floor(self.pos[0]), mth::floor(self.pos[1] + 1.0 - 0.1), mth::floor(self.pos[2])];
+            let head = [
+                mth::floor(self.pos[0]),
+                mth::floor(self.pos[1] + 1.0 - 0.1),
+                mth::floor(self.pos[2]),
+            ];
             if look_y <= 0.0 || self.jumping || collision::fluid_at(level, head).is_some() {
                 self.vel[1] += (look_y - self.vel[1]) * d4;
             }
@@ -672,7 +765,12 @@ impl Player {
         if self.sprinting {
             return v;
         }
-        let y = if falling && (v[1] - 0.005).abs() >= 0.003 && (v[1] - gravity / 16.0).abs() < 0.003 { -0.003 } else { v[1] - gravity / 16.0 };
+        let y = if falling && (v[1] - 0.005).abs() >= 0.003 && (v[1] - gravity / 16.0).abs() < 0.003
+        {
+            -0.003
+        } else {
+            v[1] - gravity / 16.0
+        };
         [v[0], y, v[2]]
     }
 
@@ -697,7 +795,12 @@ impl Player {
             self.vel = [m[0] * slow as f64, m[1] * 0.8f32 as f64, m[2] * slow as f64];
             self.vel = self.fluid_falling_adjusted(gravity, falling, self.vel);
             let v32 = self.vel;
-            if self.horizontal_collision && self.is_free(level, [v32[0], v32[1] + 0.6f32 as f64 - self.pos[1] + y0, v32[2]]) {
+            if self.horizontal_collision
+                && self.is_free(
+                    level,
+                    [v32[0], v32[1] + 0.6f32 as f64 - self.pos[1] + y0, v32[2]],
+                )
+            {
                 self.vel[1] = 0.3f32 as f64;
             }
         } else if self.is_in_lava() && self.is_affected_by_fluids() {
@@ -705,24 +808,41 @@ impl Player {
             self.move_relative(0.02, v);
             self.do_move(level);
             if self.lava_height <= self.fluid_jump_threshold() {
-                self.vel = [self.vel[0] * 0.5, self.vel[1] * 0.8f32 as f64, self.vel[2] * 0.5];
+                self.vel = [
+                    self.vel[0] * 0.5,
+                    self.vel[1] * 0.8f32 as f64,
+                    self.vel[2] * 0.5,
+                ];
                 self.vel = self.fluid_falling_adjusted(gravity, falling, self.vel);
             } else {
                 self.vel = self.vel.map(|c| c * 0.5);
             }
             self.vel[1] += -gravity / 4.0;
             let v34 = self.vel;
-            if self.horizontal_collision && self.is_free(level, [v34[0], v34[1] + 0.6f32 as f64 - self.pos[1] + y0, v34[2]]) {
+            if self.horizontal_collision
+                && self.is_free(
+                    level,
+                    [v34[0], v34[1] + 0.6f32 as f64 - self.pos[1] + y0, v34[2]],
+                )
+            {
                 self.vel[1] = 0.3f32 as f64;
             }
         } else {
             let below = self.below_affecting_movement(level);
             let friction = Self::state(level, below).block_physics().friction;
-            let f3 = if self.on_ground { friction * 0.91 } else { 0.91 };
+            let f3 = if self.on_ground {
+                friction * 0.91
+            } else {
+                0.91
+            };
             let m = self.handle_relative_friction(v, friction, level);
             let mut y = m[1];
             if level.block(below[0], below[1], below[2]).is_none() {
-                y = if self.pos[1] > self.min_y as f64 { -0.1 } else { 0.0 };
+                y = if self.pos[1] > self.min_y as f64 {
+                    -0.1
+                } else {
+                    0.0
+                };
             } else {
                 y -= gravity;
             }
@@ -731,7 +851,11 @@ impl Player {
     }
 
     fn handle_relative_friction(&mut self, v: Vec3, friction: f32, level: &dyn Level) -> Vec3 {
-        let speed = if self.on_ground { self.speed * (0.21600002 / (friction * friction * friction)) } else { self.flying_speed() };
+        let speed = if self.on_ground {
+            self.speed * (0.21600002 / (friction * friction * friction))
+        } else {
+            self.flying_speed()
+        };
         self.move_relative(speed, v);
         self.vel = self.handle_on_climbable(self.vel, level);
         self.do_move(level);
@@ -804,7 +928,11 @@ impl Player {
                     bp
                 }
             }
-            None => [mth::floor(self.pos[0]), mth::floor(self.pos[1] - y_offset as f64), mth::floor(self.pos[2])],
+            None => [
+                mth::floor(self.pos[0]),
+                mth::floor(self.pos[1] - y_offset as f64),
+                mth::floor(self.pos[2]),
+            ],
         }
     }
 
@@ -820,7 +948,11 @@ impl Player {
             return;
         }
         if length_sqr(self.stuck) > 1.0e-7 {
-            v = [v[0] * self.stuck[0], v[1] * self.stuck[1], v[2] * self.stuck[2]];
+            v = [
+                v[0] * self.stuck[0],
+                v[1] * self.stuck[1],
+                v[2] * self.stuck[2],
+            ];
             self.stuck = [0.0; 3];
             self.vel = [0.0; 3];
         }
@@ -834,7 +966,8 @@ impl Player {
         self.horizontal_collision = fx || fz;
         self.vertical_collision = v[1] != c[1];
         let below = self.vertical_collision && v[1] < 0.0;
-        self.minor_horizontal_collision = self.horizontal_collision && self.is_horizontal_collision_minor(c);
+        self.minor_horizontal_collision =
+            self.horizontal_collision && self.is_horizontal_collision_minor(c);
         self.on_ground = below;
         self.check_supporting_block(below, c, level);
         let on_pos = self.on_pos(level, 0.2);
@@ -880,7 +1013,8 @@ impl Player {
     }
 
     fn maybe_back_off_from_edge(&self, v: Vec3, level: &dyn Level) -> Vec3 {
-        if self.abilities.flying || v[1] > 0.0 || !self.input.shift || !self.is_above_ground(level) {
+        if self.abilities.flying || v[1] > 0.0 || !self.input.shift || !self.is_above_ground(level)
+        {
             return v;
         }
         let step = -(0.6f32 as f64);
@@ -912,27 +1046,46 @@ impl Player {
     fn is_above_ground(&self, level: &dyn Level) -> bool {
         self.on_ground
             || (self.fall_distance < 0.6
-                && !collision::no_collision(level, &self.bounding_box().moved([0.0, (self.fall_distance - 0.6) as f64, 0.0])))
+                && !collision::no_collision(
+                    level,
+                    &self
+                        .bounding_box()
+                        .moved([0.0, (self.fall_distance - 0.6) as f64, 0.0]),
+                ))
     }
 
     /// `Entity.collide`, with stepping up to 0.6 blocks.
     fn collide(&self, v: Vec3, level: &dyn Level) -> Vec3 {
         let b = self.bounding_box();
-        let c = if length_sqr(v) == 0.0 { v } else { collision::collide_bounding_box(level, v, &b) };
+        let c = if length_sqr(v) == 0.0 {
+            v
+        } else {
+            collision::collide_bounding_box(level, v, &b)
+        };
         let (fx, fy, fz) = (v[0] != c[0], v[1] != c[1], v[2] != c[2]);
         let ground = self.on_ground || (fy && v[1] < 0.0);
         let step = 0.6f32 as f64;
         if ground && (fx || fz) {
             let mut up = collision::collide_bounding_box(level, [v[0], step, v[2]], &b);
-            let lift = collision::collide_bounding_box(level, [0.0, step, 0.0], &b.expand_towards([v[0], 0.0, v[2]]));
+            let lift = collision::collide_bounding_box(
+                level,
+                [0.0, step, 0.0],
+                &b.expand_towards([v[0], 0.0, v[2]]),
+            );
             if lift[1] < step {
-                let across = add(collision::collide_bounding_box(level, [v[0], 0.0, v[2]], &b.moved(lift)), lift);
+                let across = add(
+                    collision::collide_bounding_box(level, [v[0], 0.0, v[2]], &b.moved(lift)),
+                    lift,
+                );
                 if horizontal_sqr(across) > horizontal_sqr(up) {
                     up = across;
                 }
             }
             if horizontal_sqr(up) > horizontal_sqr(c) {
-                return add(up, collision::collide_bounding_box(level, [0.0, -up[1] + v[1], 0.0], &b.moved(up)));
+                return add(
+                    up,
+                    collision::collide_bounding_box(level, [0.0, -up[1] + v[1], 0.0], &b.moved(up)),
+                );
             }
         }
         c
@@ -946,10 +1099,17 @@ impl Player {
             return;
         }
         let b = self.bounding_box();
-        let below = Aabb::new([b.min[0], b.min[1] - 1.0e-6, b.min[2]], [b.max[0], b.min[1], b.max[2]]);
+        let below = Aabb::new(
+            [b.min[0], b.min[1] - 1.0e-6, b.min[2]],
+            [b.max[0], b.min[1], b.max[2]],
+        );
         let mut found = collision::find_supporting_block(level, self.pos, &below);
         if found.is_none() && !self.on_ground_no_blocks {
-            found = collision::find_supporting_block(level, self.pos, &below.moved([-movement[0], 0.0, -movement[2]]));
+            found = collision::find_supporting_block(
+                level,
+                self.pos,
+                &below.moved([-movement[0], 0.0, -movement[2]]),
+            );
             self.supporting = found;
         } else {
             self.supporting = found;
@@ -974,7 +1134,11 @@ impl Player {
         let bouncy = name == "slime_block" || name.ends_with("_bed");
         if bouncy && !self.input.shift {
             if self.vel[1] < 0.0 {
-                let k = if name == "slime_block" { 1.0 } else { 0.66f32 as f64 };
+                let k = if name == "slime_block" {
+                    1.0
+                } else {
+                    0.66f32 as f64
+                };
                 self.vel[1] = -self.vel[1] * k;
             }
         } else {
@@ -986,8 +1150,16 @@ impl Player {
     /// honey makes you slide; bubble columns push.
     fn check_inside_blocks(&mut self, level: &dyn Level) {
         let b = self.bounding_box();
-        let lo = [mth::floor(b.min[0] + 1.0e-7), mth::floor(b.min[1] + 1.0e-7), mth::floor(b.min[2] + 1.0e-7)];
-        let hi = [mth::floor(b.max[0] - 1.0e-7), mth::floor(b.max[1] - 1.0e-7), mth::floor(b.max[2] - 1.0e-7)];
+        let lo = [
+            mth::floor(b.min[0] + 1.0e-7),
+            mth::floor(b.min[1] + 1.0e-7),
+            mth::floor(b.min[2] + 1.0e-7),
+        ];
+        let hi = [
+            mth::floor(b.max[0] - 1.0e-7),
+            mth::floor(b.max[1] - 1.0e-7),
+            mth::floor(b.max[2] - 1.0e-7),
+        ];
         for cx in lo[0] >> 4..=hi[0] >> 4 {
             for cz in lo[2] >> 4..=hi[2] >> 4 {
                 if level.block(cx << 4, 0, cz << 4).is_none() {
@@ -1002,11 +1174,14 @@ impl Player {
                     match s.name() {
                         "cobweb" => self.stick([0.25, 0.05f32 as f64, 0.25]),
                         "sweet_berry_bush" => self.stick([0.8f32 as f64, 0.75, 0.8f32 as f64]),
-                        "powder_snow" if self.feet_state(level).name() == "powder_snow" => self.stick([0.9f32 as f64, 1.5, 0.9f32 as f64]),
+                        "powder_snow" if self.feet_state(level).name() == "powder_snow" => {
+                            self.stick([0.9f32 as f64, 1.5, 0.9f32 as f64])
+                        }
                         "honey_block" => self.honey_slide([x, y, z]),
                         "bubble_column" => {
                             let drag = s.get("drag") == Some("true");
-                            let above_air = Self::state(level, [x, y + 1, z]).has_flag(mc_world::physics::flags::AIR);
+                            let above_air = Self::state(level, [x, y + 1, z])
+                                .has_flag(mc_world::physics::flags::AIR);
                             let vy = self.vel[1];
                             self.vel[1] = match (above_air, drag) {
                                 (true, true) => (-0.9f64).max(vy - 0.03),
@@ -1054,7 +1229,9 @@ impl Player {
         if matches!(s.name(), "water" | "bubble_column") || f as f64 != 1.0 {
             f
         } else {
-            Self::state(level, self.below_affecting_movement(level)).block_physics().speed_factor
+            Self::state(level, self.below_affecting_movement(level))
+                .block_physics()
+                .speed_factor
         }
     }
 
@@ -1084,26 +1261,53 @@ impl Player {
     /// `LocalPlayer.sendPosition` (with `sendIsSprintingIfNeeded`).
     fn send_position(&mut self, out: &mut Vec<Outgoing>) {
         if self.sprinting != self.was_sprinting {
-            out.push(Outgoing::Command(if self.sprinting { START_SPRINTING } else { STOP_SPRINTING }));
+            out.push(Outgoing::Command(if self.sprinting {
+                START_SPRINTING
+            } else {
+                STOP_SPRINTING
+            }));
             self.was_sprinting = self.sprinting;
         }
         let shift = self.input.shift;
         if shift != self.was_shift_down {
-            out.push(Outgoing::Command(if shift { PRESS_SHIFT_KEY } else { RELEASE_SHIFT_KEY }));
+            out.push(Outgoing::Command(if shift {
+                PRESS_SHIFT_KEY
+            } else {
+                RELEASE_SHIFT_KEY
+            }));
             self.was_shift_down = shift;
         }
-        let d = [self.pos[0] - self.last_sent[0], self.pos[1] - self.last_sent[1], self.pos[2] - self.last_sent[2]];
-        let dr = [(self.yaw - self.last_rot[0]) as f64, (self.pitch - self.last_rot[1]) as f64];
+        let d = [
+            self.pos[0] - self.last_sent[0],
+            self.pos[1] - self.last_sent[1],
+            self.pos[2] - self.last_sent[2],
+        ];
+        let dr = [
+            (self.yaw - self.last_rot[0]) as f64,
+            (self.pitch - self.last_rot[1]) as f64,
+        ];
         self.position_reminder += 1;
         let moved = length_sqr(d) > 2.0e-4 * 2.0e-4 || self.position_reminder >= 20;
         let rotated = dr[0] != 0.0 || dr[1] != 0.0;
         let og = self.on_ground;
         if moved && rotated {
-            out.push(Outgoing::PositionRotation { pos: self.pos, yaw: self.yaw, pitch: self.pitch, on_ground: og });
+            out.push(Outgoing::PositionRotation {
+                pos: self.pos,
+                yaw: self.yaw,
+                pitch: self.pitch,
+                on_ground: og,
+            });
         } else if moved {
-            out.push(Outgoing::Position { pos: self.pos, on_ground: og });
+            out.push(Outgoing::Position {
+                pos: self.pos,
+                on_ground: og,
+            });
         } else if rotated {
-            out.push(Outgoing::Rotation { yaw: self.yaw, pitch: self.pitch, on_ground: og });
+            out.push(Outgoing::Rotation {
+                yaw: self.yaw,
+                pitch: self.pitch,
+                on_ground: og,
+            });
         } else if self.last_on_ground != og {
             out.push(Outgoing::OnGround(og));
         }
@@ -1136,7 +1340,11 @@ mod tests {
             if let Some(s) = self.0.get(&[x, y, z]) {
                 return Some(*s);
             }
-            Some(if y < 64 { BlockState::from_name("stone", &[]).unwrap() } else { BlockState::AIR })
+            Some(if y < 64 {
+                BlockState::from_name("stone", &[]).unwrap()
+            } else {
+                BlockState::AIR
+            })
         }
     }
 
@@ -1167,11 +1375,17 @@ mod tests {
     fn walking_and_sprinting_speeds_match_vanilla() {
         let w = Flat(HashMap::new());
         let mut p = settled(&w);
-        let fwd = Input { forward: 1.0, ..Default::default() };
+        let fwd = Input {
+            forward: 1.0,
+            ..Default::default()
+        };
         // Yaw 0 faces south (+z). Vanilla walking: 4.317 m/s = 0.21585 blocks per tick.
         let v = walk(&mut p, &w, fwd, 60);
         assert!((v * 20.0 - 4.317).abs() < 0.002, "walk {}", v * 20.0);
-        let sprint = Input { sprint: true, ..fwd };
+        let sprint = Input {
+            sprint: true,
+            ..fwd
+        };
         let v = walk(&mut p, &w, sprint, 60);
         assert!(p.sprinting);
         assert!((v * 20.0 - 5.612).abs() < 0.002, "sprint {}", v * 20.0);
@@ -1189,7 +1403,13 @@ mod tests {
         let w = Flat(HashMap::new());
         let mut p = settled(&w);
         let mut top = 0.0f64;
-        p.tick(&Input { jump: true, ..Default::default() }, &w);
+        p.tick(
+            &Input {
+                jump: true,
+                ..Default::default()
+            },
+            &w,
+        );
         assert!((p.vel[1] - (0.42f32 as f64 - 0.08) * 0.98f32 as f64).abs() < 1e-9);
         for _ in 0..20 {
             p.tick(&Input::default(), &w);
@@ -1226,12 +1446,32 @@ mod tests {
         }
         let w = Flat(m);
         let mut p = settled(&w);
-        walk(&mut p, &w, Input { forward: 1.0, ..Default::default() }, 30);
+        walk(
+            &mut p,
+            &w,
+            Input {
+                forward: 1.0,
+                ..Default::default()
+            },
+            30,
+        );
         assert_eq!(p.pos[1], 64.5, "stepped up onto the slab");
         p.yaw = 180.0;
-        walk(&mut p, &w, Input { forward: 1.0, ..Default::default() }, 60);
+        walk(
+            &mut p,
+            &w,
+            Input {
+                forward: 1.0,
+                ..Default::default()
+            },
+            60,
+        );
         assert_eq!(p.pos[1], 64.0, "stopped by the two-high wall");
-        assert!((p.pos[2] - (-1.0 + (0.6f32 / 2.0) as f64)).abs() < 1e-9, "{}", p.pos[2]);
+        assert!(
+            (p.pos[2] - (-1.0 + (0.6f32 / 2.0) as f64)).abs() < 1e-9,
+            "{}",
+            p.pos[2]
+        );
         assert!(p.horizontal_collision);
     }
 
@@ -1248,9 +1488,22 @@ mod tests {
             p.tick(&Input::default(), &w);
         }
         // Yaw 90 faces west (-x): sneak toward the edge.
-        walk(&mut p, &w, Input { forward: 1.0, shift: true, ..Default::default() }, 60);
+        walk(
+            &mut p,
+            &w,
+            Input {
+                forward: 1.0,
+                shift: true,
+                ..Default::default()
+            },
+            60,
+        );
         assert_eq!(p.pos[1], 71.0, "still on the bridge");
-        assert!(p.pos[0] > -0.31 && p.pos[0] < 0.0, "hangs over the edge by up to the half width: {}", p.pos[0]);
+        assert!(
+            p.pos[0] > -0.31 && p.pos[0] < 0.0,
+            "hangs over the edge by up to the half width: {}",
+            p.pos[0]
+        );
     }
 
     #[test]
@@ -1260,17 +1513,38 @@ mod tests {
         // Gravity applies after the move, so the player lands on the second tick; nothing
         // moved, so on_ground changing sends a status-only packet.
         assert_eq!(p.tick(&Input::default(), &w), vec![]);
-        assert_eq!(p.tick(&Input::default(), &w), vec![Outgoing::OnGround(true)]);
+        assert_eq!(
+            p.tick(&Input::default(), &w),
+            vec![Outgoing::OnGround(true)]
+        );
         p.yaw = 10.0;
-        assert_eq!(p.tick(&Input::default(), &w), vec![Outgoing::Rotation { yaw: 10.0, pitch: 0.0, on_ground: true }]);
-        let out = p.tick(&Input { forward: 1.0, sprint: true, ..Default::default() }, &w);
+        assert_eq!(
+            p.tick(&Input::default(), &w),
+            vec![Outgoing::Rotation {
+                yaw: 10.0,
+                pitch: 0.0,
+                on_ground: true
+            }]
+        );
+        let out = p.tick(
+            &Input {
+                forward: 1.0,
+                sprint: true,
+                ..Default::default()
+            },
+            &w,
+        );
         assert_eq!(out[0], Outgoing::Command(START_SPRINTING));
         assert!(matches!(out[1], Outgoing::Position { .. }));
         // Idle: a position anyway every 20 ticks.
         let mut sent = 0;
         let mut q = settled(&w);
         for _ in 0..40 {
-            sent += q.tick(&Input::default(), &w).iter().filter(|o| matches!(o, Outgoing::Position { .. })).count();
+            sent += q
+                .tick(&Input::default(), &w)
+                .iter()
+                .filter(|o| matches!(o, Outgoing::Position { .. }))
+                .count();
         }
         assert_eq!(sent, 2);
     }
@@ -1280,7 +1554,10 @@ mod tests {
         let w = Flat(HashMap::new());
         let mut p = settled(&w);
         p.abilities.may_fly = true;
-        let jump = Input { jump: true, ..Default::default() };
+        let jump = Input {
+            jump: true,
+            ..Default::default()
+        };
         let mut out = p.tick(&jump, &w);
         out.extend(p.tick(&Input::default(), &w));
         out.extend(p.tick(&jump, &w));
@@ -1299,6 +1576,14 @@ mod tests {
         let out = p.apply_teleport([5.0, 1.0, 0.0], 0.0, 0.0, 2);
         assert_eq!(p.pos, [5.0, 65.0, 0.0]);
         assert_eq!(p.vel, [0.0, 0.2, 0.0]);
-        assert_eq!(out, Outgoing::PositionRotation { pos: [5.0, 65.0, 0.0], yaw: 0.0, pitch: 0.0, on_ground: false });
+        assert_eq!(
+            out,
+            Outgoing::PositionRotation {
+                pos: [5.0, 65.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: false
+            }
+        );
     }
 }

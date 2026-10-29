@@ -33,7 +33,10 @@ impl Aabb {
     }
 
     pub fn moved(&self, d: Vec3) -> Aabb {
-        Aabb { min: [self.min[0] + d[0], self.min[1] + d[1], self.min[2] + d[2]], max: [self.max[0] + d[0], self.max[1] + d[1], self.max[2] + d[2]] }
+        Aabb {
+            min: [self.min[0] + d[0], self.min[1] + d[1], self.min[2] + d[2]],
+            max: [self.max[0] + d[0], self.max[1] + d[1], self.max[2] + d[2]],
+        }
     }
 
     /// `AABB.expandTowards`: grows the side the vector points to.
@@ -50,7 +53,10 @@ impl Aabb {
     }
 
     pub fn inflate(&self, v: f64) -> Aabb {
-        Aabb { min: self.min.map(|c| c - v), max: self.max.map(|c| c + v) }
+        Aabb {
+            min: self.min.map(|c| c - v),
+            max: self.max.map(|c| c + v),
+        }
     }
 
     pub fn deflate(&self, v: f64) -> Aabb {
@@ -143,7 +149,11 @@ impl Placed {
 
     /// Whether any part of the shape overlaps `b` (`Shapes.joinIsNotEmpty(.., AND)`).
     pub fn intersects(&self, b: &Aabb) -> bool {
-        self.shape.boxes.iter().any(|x| Aabb::new([x[0], x[1], x[2]], [x[3], x[4], x[5]]).moved(self.offset).intersects(b))
+        self.shape.boxes.iter().any(|x| {
+            Aabb::new([x[0], x[1], x[2]], [x[3], x[4], x[5]])
+                .moved(self.offset)
+                .intersects(b)
+        })
     }
 }
 
@@ -154,14 +164,22 @@ pub fn collision_at(state: BlockState, x: i32, y: i32, z: i32) -> Placed {
         let o = state.offset_at(x, z);
         offset = [offset[0] + o[0], offset[1] + o[1], offset[2] + o[2]];
     }
-    Placed { shape: state.collision_shape(), offset }
+    Placed {
+        shape: state.collision_shape(),
+        offset,
+    }
 }
 
 /// `BlockCollisions`: every block shape that may touch `area`, with vanilla's cell walk. Cells
 /// on one face of the search region count only for shapes taller or wider than a block,
 /// edge cells only for moving pistons, corners never. `filter` (as in `noCollision`) keeps
 /// only shapes that actually overlap the area. Unloaded chunks contribute nothing.
-pub fn block_collisions(level: &dyn Level, area: &Aabb, filter: bool, mut f: impl FnMut([i32; 3], BlockState, Placed) -> bool) {
+pub fn block_collisions(
+    level: &dyn Level,
+    area: &Aabb,
+    filter: bool,
+    mut f: impl FnMut([i32; 3], BlockState, Placed) -> bool,
+) {
     let x0 = mth::floor(area.min[0] - 1.0e-7) - 1;
     let x1 = mth::floor(area.max[0] + 1.0e-7) + 1;
     let y0 = mth::floor(area.min[1] - 1.0e-7) - 1;
@@ -172,11 +190,15 @@ pub fn block_collisions(level: &dyn Level, area: &Aabb, filter: bool, mut f: imp
     for z in z0..=z1 {
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let edges = (x == x0 || x == x1) as u8 + (y == y0 || y == y1) as u8 + (z == z0 || z == z1) as u8;
+                let edges = (x == x0 || x == x1) as u8
+                    + (y == y0 || y == y1) as u8
+                    + (z == z0 || z == z1) as u8;
                 if edges == 3 {
                     continue;
                 }
-                let Some(state) = level.block(x, y, z) else { continue };
+                let Some(state) = level.block(x, y, z) else {
+                    continue;
+                };
                 if edges == 1 && !state.has_flag(flags::LARGE_COLLISION) {
                     continue;
                 }
@@ -270,7 +292,9 @@ pub fn collides_with_suffocating(level: &dyn Level, b: &Aabb) -> bool {
 pub fn find_supporting_block(level: &dyn Level, pos: Vec3, b: &Aabb) -> Option<[i32; 3]> {
     let mut best: Option<([i32; 3], f64)> = None;
     block_collisions(level, b, true, |p, _, _| {
-        let d = (0..3).map(|a| (p[a] as f64 + 0.5 - pos[a]).powi(2)).sum::<f64>();
+        let d = (0..3)
+            .map(|a| (p[a] as f64 + 0.5 - pos[a]).powi(2))
+            .sum::<f64>();
         let key = |q: [i32; 3]| (q[1], q[2], q[0]);
         if best.map_or(true, |(bp, bd)| d < bd || (d == bd && key(bp) < key(p))) {
             best = Some((p, d));
@@ -333,7 +357,9 @@ pub fn fluid_flow(level: &dyn Level, p: [i32; 3], f: &Fluid) -> Vec3 {
         let mut h = own(nf);
         let mut diff = 0.0f32;
         if h == 0.0 {
-            let blocks_motion = level.block(n[0], n[1], n[2]).is_some_and(|s| s.has_flag(flags::BLOCKS_MOTION));
+            let blocks_motion = level
+                .block(n[0], n[1], n[2])
+                .is_some_and(|s| s.has_flag(flags::BLOCKS_MOTION));
             if !blocks_motion {
                 let below = fluid_at(level, [n[0], n[1] - 1, n[2]]);
                 if affects(below) {
@@ -354,7 +380,9 @@ pub fn fluid_flow(level: &dyn Level, p: [i32; 3], f: &Fluid) -> Vec3 {
     let mut v = [dx, 0.0, dz];
     if f.falling {
         let solid_face = |q: [i32; 3], dir: usize| -> bool {
-            let Some(s) = level.block(q[0], q[1], q[2]) else { return false };
+            let Some(s) = level.block(q[0], q[1], q[2]) else {
+                return false;
+            };
             if s.fluid().is_some_and(|o| o.kind == f.kind) {
                 return false;
             }
@@ -420,7 +448,18 @@ mod tests {
     #[test]
     fn fence_is_one_and_a_half_high() {
         let mut m = HashMap::new();
-        m.insert([0, 0, 0], st("oak_fence", &[("north", "false"), ("east", "false"), ("south", "false"), ("west", "false")]));
+        m.insert(
+            [0, 0, 0],
+            st(
+                "oak_fence",
+                &[
+                    ("north", "false"),
+                    ("east", "false"),
+                    ("south", "false"),
+                    ("west", "false"),
+                ],
+            ),
+        );
         let w = Blocks(m);
         let v = collide_bounding_box(&w, [0.0, -5.0, 0.0], &player_box(0.5, 3.0, 0.5));
         assert_eq!(v[1], -1.5);
@@ -435,7 +474,10 @@ mod tests {
         m.insert([0, 0, 0], st("stone", &[]));
         let w = Blocks(m);
         let b = Aabb::new([0.2, 0.2, 0.2], [0.8, 0.8, 0.8]);
-        assert_eq!(collide_bounding_box(&w, [0.0, 0.5, 0.0], &b), [0.0, 0.5, 0.0]);
+        assert_eq!(
+            collide_bounding_box(&w, [0.0, 0.5, 0.0], &b),
+            [0.0, 0.5, 0.0]
+        );
     }
 
     #[test]
@@ -446,11 +488,17 @@ mod tests {
         let w = Blocks(m);
         let pos = [0.9, 1.0, 0.5];
         let b = player_box(pos[0], pos[1], pos[2]);
-        let below = Aabb::new([b.min[0], b.min[1] - 1.0e-6, b.min[2]], [b.max[0], b.min[1], b.max[2]]);
+        let below = Aabb::new(
+            [b.min[0], b.min[1] - 1.0e-6, b.min[2]],
+            [b.max[0], b.min[1], b.max[2]],
+        );
         assert_eq!(find_supporting_block(&w, pos, &below), Some([0, 0, 0]));
         let pos = [1.1, 1.0, 0.5];
         let b = player_box(pos[0], pos[1], pos[2]);
-        let below = Aabb::new([b.min[0], b.min[1] - 1.0e-6, b.min[2]], [b.max[0], b.min[1], b.max[2]]);
+        let below = Aabb::new(
+            [b.min[0], b.min[1] - 1.0e-6, b.min[2]],
+            [b.max[0], b.min[1], b.max[2]],
+        );
         assert_eq!(find_supporting_block(&w, pos, &below), Some([1, 0, 0]));
     }
 

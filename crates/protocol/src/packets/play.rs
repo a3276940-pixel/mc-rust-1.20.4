@@ -1,7 +1,10 @@
 //! Play state, protocol 765. Only what is needed to join and stay connected is decoded.
 
 use super::config::{AddResourcePack, RemoveResourcePack, ResourcePackResponse};
-use super::{empty_packet, packet_enum, scalar_packet, wrapper_packet, ClientInformation, Packet, PluginMessage};
+use super::{
+    empty_packet, packet_enum, scalar_packet, wrapper_packet, ClientInformation, Packet,
+    PluginMessage,
+};
 use crate::codec::{BlockPos, Reader, Result, Writer};
 use crate::nbt::{self, Nbt};
 
@@ -31,7 +34,9 @@ impl Packet for Disconnect {
         nbt::write_network(&mut w.buf, self.reason.as_ref());
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(Disconnect { reason: nbt::read_network(r)? })
+        Ok(Disconnect {
+            reason: nbt::read_network(r)?,
+        })
     }
 }
 
@@ -71,7 +76,10 @@ impl Packet for GameEvent {
         w.u8(self.event).f32(self.value);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(GameEvent { event: r.u8()?, value: r.f32()? })
+        Ok(GameEvent {
+            event: r.u8()?,
+            value: r.f32()?,
+        })
     }
 }
 
@@ -92,7 +100,11 @@ impl Packet for ChunkData {
         w.i32(self.x).i32(self.z).bytes(&self.data);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(ChunkData { x: r.i32()?, z: r.i32()?, data: r.rest().to_vec() })
+        Ok(ChunkData {
+            x: r.i32()?,
+            z: r.i32()?,
+            data: r.rest().to_vec(),
+        })
     }
 }
 
@@ -103,7 +115,12 @@ pub struct DeathLocation {
 }
 
 fn read_death(r: &mut Reader) -> Result<Option<DeathLocation>> {
-    r.option(|r| Ok(DeathLocation { dimension: r.identifier()?, pos: r.position_packed()? }))
+    r.option(|r| {
+        Ok(DeathLocation {
+            dimension: r.identifier()?,
+            pos: r.position_packed()?,
+        })
+    })
 }
 
 fn write_death(w: &mut Writer, d: &Option<DeathLocation>) {
@@ -170,7 +187,9 @@ pub struct Login {
 impl Packet for Login {
     const ID: i32 = 0x29;
     fn encode(&self, w: &mut Writer) {
-        w.i32(self.entity_id).bool(self.hardcore).varint(self.dimensions.len() as i32);
+        w.i32(self.entity_id)
+            .bool(self.hardcore)
+            .varint(self.dimensions.len() as i32);
         for d in &self.dimensions {
             w.string(d);
         }
@@ -223,10 +242,16 @@ impl CPlayerAbilities {
 impl Packet for CPlayerAbilities {
     const ID: i32 = 0x36;
     fn encode(&self, w: &mut Writer) {
-        w.u8(self.flags).f32(self.flying_speed).f32(self.walking_speed);
+        w.u8(self.flags)
+            .f32(self.flying_speed)
+            .f32(self.walking_speed);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(CPlayerAbilities { flags: r.u8()?, flying_speed: r.f32()?, walking_speed: r.f32()? })
+        Ok(CPlayerAbilities {
+            flags: r.u8()?,
+            flying_speed: r.f32()?,
+            walking_speed: r.f32()?,
+        })
     }
 }
 
@@ -247,9 +272,19 @@ pub struct SpawnEntity {
 impl Packet for SpawnEntity {
     const ID: i32 = 0x01;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.id).uuid(self.uuid).varint(self.kind).f64(self.pos[0]).f64(self.pos[1]).f64(self.pos[2]);
-        w.u8(self.pitch).u8(self.yaw).u8(self.head_yaw).varint(self.data);
-        w.i16(self.velocity[0]).i16(self.velocity[1]).i16(self.velocity[2]);
+        w.varint(self.id)
+            .uuid(self.uuid)
+            .varint(self.kind)
+            .f64(self.pos[0])
+            .f64(self.pos[1])
+            .f64(self.pos[2]);
+        w.u8(self.pitch)
+            .u8(self.yaw)
+            .u8(self.head_yaw)
+            .varint(self.data);
+        w.i16(self.velocity[0])
+            .i16(self.velocity[1])
+            .i16(self.velocity[2]);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
         Ok(SpawnEntity {
@@ -300,9 +335,18 @@ pub struct MoveEntity {
 
 fn decode_move(r: &mut Reader, pos: bool, rot: bool) -> Result<MoveEntity> {
     let id = r.varint()?;
-    let delta = if pos { Some([r.i16()?, r.i16()?, r.i16()?]) } else { None };
+    let delta = if pos {
+        Some([r.i16()?, r.i16()?, r.i16()?])
+    } else {
+        None
+    };
     let rotation = if rot { Some([r.u8()?, r.u8()?]) } else { None };
-    Ok(MoveEntity { id, delta, rotation, on_ground: r.bool()? })
+    Ok(MoveEntity {
+        id,
+        delta,
+        rotation,
+        on_ground: r.bool()?,
+    })
 }
 
 fn encode_move(m: &MoveEntity, w: &mut Writer) {
@@ -366,10 +410,22 @@ pub struct TeleportEntity {
 impl Packet for TeleportEntity {
     const ID: i32 = 0x6D;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.id).f64(self.pos[0]).f64(self.pos[1]).f64(self.pos[2]).u8(self.yaw).u8(self.pitch).bool(self.on_ground);
+        w.varint(self.id)
+            .f64(self.pos[0])
+            .f64(self.pos[1])
+            .f64(self.pos[2])
+            .u8(self.yaw)
+            .u8(self.pitch)
+            .bool(self.on_ground);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(TeleportEntity { id: r.varint()?, pos: [r.f64()?, r.f64()?, r.f64()?], yaw: r.u8()?, pitch: r.u8()?, on_ground: r.bool()? })
+        Ok(TeleportEntity {
+            id: r.varint()?,
+            pos: [r.f64()?, r.f64()?, r.f64()?],
+            yaw: r.u8()?,
+            pitch: r.u8()?,
+            on_ground: r.bool()?,
+        })
     }
 }
 
@@ -386,7 +442,10 @@ impl Packet for RotateHead {
         w.varint(self.id).u8(self.head_yaw);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(RotateHead { id: r.varint()?, head_yaw: r.u8()? })
+        Ok(RotateHead {
+            id: r.varint()?,
+            head_yaw: r.u8()?,
+        })
     }
 }
 
@@ -402,7 +461,11 @@ fn read_slot(r: &mut Reader) -> Result<Option<Slot>> {
     if !r.bool()? {
         return Ok(None);
     }
-    Ok(Some(Slot { item: r.varint()?, count: r.i8()?, nbt: nbt::read_network(r)? }))
+    Ok(Some(Slot {
+        item: r.varint()?,
+        count: r.i8()?,
+        nbt: nbt::read_network(r)?,
+    }))
 }
 
 fn write_slot(w: &mut Writer, s: &Option<Slot>) {
@@ -430,7 +493,9 @@ pub struct SetContainerContent {
 impl Packet for SetContainerContent {
     const ID: i32 = 0x13;
     fn encode(&self, w: &mut Writer) {
-        w.u8(self.window).varint(self.state_id).varint(self.slots.len() as i32);
+        w.u8(self.window)
+            .varint(self.state_id)
+            .varint(self.slots.len() as i32);
         for s in &self.slots {
             write_slot(w, s);
         }
@@ -444,7 +509,12 @@ impl Packet for SetContainerContent {
         for _ in 0..n {
             slots.push(read_slot(r)?);
         }
-        Ok(SetContainerContent { window, state_id, slots, carried: read_slot(r)? })
+        Ok(SetContainerContent {
+            window,
+            state_id,
+            slots,
+            carried: read_slot(r)?,
+        })
     }
 }
 
@@ -464,7 +534,12 @@ impl Packet for SetContainerSlot {
         write_slot(w, &self.item);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetContainerSlot { window: r.i8()?, state_id: r.varint()?, slot: r.i16()?, item: read_slot(r)? })
+        Ok(SetContainerSlot {
+            window: r.i8()?,
+            state_id: r.varint()?,
+            slot: r.i16()?,
+            item: read_slot(r)?,
+        })
     }
 }
 
@@ -481,10 +556,16 @@ pub struct SetEntityMotion {
 impl Packet for SetEntityMotion {
     const ID: i32 = 0x58;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.entity_id).i16(self.velocity[0]).i16(self.velocity[1]).i16(self.velocity[2]);
+        w.varint(self.entity_id)
+            .i16(self.velocity[0])
+            .i16(self.velocity[1])
+            .i16(self.velocity[2]);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetEntityMotion { entity_id: r.varint()?, velocity: [r.i16()?, r.i16()?, r.i16()?] })
+        Ok(SetEntityMotion {
+            entity_id: r.varint()?,
+            velocity: [r.i16()?, r.i16()?, r.i16()?],
+        })
     }
 }
 
@@ -513,9 +594,12 @@ pub struct UpdateAttributes {
 impl Packet for UpdateAttributes {
     const ID: i32 = 0x71;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.entity_id).varint(self.attributes.len() as i32);
+        w.varint(self.entity_id)
+            .varint(self.attributes.len() as i32);
         for a in &self.attributes {
-            w.string(&a.key).f64(a.base).varint(a.modifiers.len() as i32);
+            w.string(&a.key)
+                .f64(a.base)
+                .varint(a.modifiers.len() as i32);
             for m in &a.modifiers {
                 w.uuid(m.uuid).f64(m.amount).u8(m.operation);
             }
@@ -531,11 +615,22 @@ impl Packet for UpdateAttributes {
             let m = r.varint()?.max(0) as usize;
             let mut modifiers = Vec::with_capacity(m.min(64));
             for _ in 0..m {
-                modifiers.push(AttributeModifier { uuid: r.uuid()?, amount: r.f64()?, operation: r.u8()? });
+                modifiers.push(AttributeModifier {
+                    uuid: r.uuid()?,
+                    amount: r.f64()?,
+                    operation: r.u8()?,
+                });
             }
-            attributes.push(AttributeSnapshot { key, base, modifiers });
+            attributes.push(AttributeSnapshot {
+                key,
+                base,
+                modifiers,
+            });
         }
-        Ok(UpdateAttributes { entity_id, attributes })
+        Ok(UpdateAttributes {
+            entity_id,
+            attributes,
+        })
     }
 }
 
@@ -563,8 +658,15 @@ impl SyncPosition {
         let rel = |bit: u8, cur: f64, v: f64| if self.flags & bit != 0 { cur + v } else { v };
         let relf = |bit: u8, cur: f32, v: f32| if self.flags & bit != 0 { cur + v } else { v };
         (
-            [rel(Self::REL_X, pos[0], self.x), rel(Self::REL_Y, pos[1], self.y), rel(Self::REL_Z, pos[2], self.z)],
-            [relf(Self::REL_YAW, rot[0], self.yaw), relf(Self::REL_PITCH, rot[1], self.pitch)],
+            [
+                rel(Self::REL_X, pos[0], self.x),
+                rel(Self::REL_Y, pos[1], self.y),
+                rel(Self::REL_Z, pos[2], self.z),
+            ],
+            [
+                relf(Self::REL_YAW, rot[0], self.yaw),
+                relf(Self::REL_PITCH, rot[1], self.pitch),
+            ],
         )
     }
 }
@@ -572,7 +674,13 @@ impl SyncPosition {
 impl Packet for SyncPosition {
     const ID: i32 = 0x3E;
     fn encode(&self, w: &mut Writer) {
-        w.f64(self.x).f64(self.y).f64(self.z).f32(self.yaw).f32(self.pitch).u8(self.flags).varint(self.teleport_id);
+        w.f64(self.x)
+            .f64(self.y)
+            .f64(self.z)
+            .f32(self.yaw)
+            .f32(self.pitch)
+            .u8(self.flags)
+            .varint(self.teleport_id);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
         Ok(SyncPosition {
@@ -616,7 +724,10 @@ impl Packet for Respawn {
         w.u8(self.data_kept);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(Respawn { spawn: SpawnInfo::decode(r)?, data_kept: r.u8()? })
+        Ok(Respawn {
+            spawn: SpawnInfo::decode(r)?,
+            data_kept: r.u8()?,
+        })
     }
 }
 
@@ -632,7 +743,10 @@ impl Packet for SetCenterChunk {
         w.varint(self.x).varint(self.z);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetCenterChunk { x: r.varint()?, z: r.varint()? })
+        Ok(SetCenterChunk {
+            x: r.varint()?,
+            z: r.varint()?,
+        })
     }
 }
 
@@ -648,7 +762,10 @@ impl Packet for SetDefaultSpawn {
         w.position_packed(self.pos).f32(self.angle);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetDefaultSpawn { pos: r.position_packed()?, angle: r.f32()? })
+        Ok(SetDefaultSpawn {
+            pos: r.position_packed()?,
+            angle: r.f32()?,
+        })
     }
 }
 
@@ -665,7 +782,11 @@ impl Packet for SetHealth {
         w.f32(self.health).varint(self.food).f32(self.saturation);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetHealth { health: r.f32()?, food: r.varint()?, saturation: r.f32()? })
+        Ok(SetHealth {
+            health: r.f32()?,
+            food: r.varint()?,
+            saturation: r.f32()?,
+        })
     }
 }
 
@@ -681,7 +802,10 @@ impl Packet for UpdateTime {
         w.i64(self.world_age).i64(self.time_of_day);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(UpdateTime { world_age: r.i64()?, time_of_day: r.i64()? })
+        Ok(UpdateTime {
+            world_age: r.i64()?,
+            time_of_day: r.i64()?,
+        })
     }
 }
 
@@ -733,15 +857,31 @@ impl Packet for PlayerChat {
                 r.bytes(256)?;
             }
         }
-        let unsigned_content = if r.bool()? { nbt::read_network(r)? } else { None };
+        let unsigned_content = if r.bool()? {
+            nbt::read_network(r)?
+        } else {
+            None
+        };
         let filter = r.varint()?;
         if filter == 2 {
             r.bitset()?;
         }
         let chat_type = r.varint()?;
         let sender_name = nbt::read_network(r)?;
-        let target_name = if r.bool()? { nbt::read_network(r)? } else { None };
-        Ok(PlayerChat { sender, message, unsigned_content, filter, chat_type, sender_name, target_name })
+        let target_name = if r.bool()? {
+            nbt::read_network(r)?
+        } else {
+            None
+        };
+        Ok(PlayerChat {
+            sender,
+            message,
+            unsigned_content,
+            filter,
+            chat_type,
+            sender_name,
+            target_name,
+        })
     }
 }
 
@@ -769,8 +909,17 @@ impl Packet for DisguisedChat {
         let message = nbt::read_network(r)?;
         let chat_type = r.varint()?;
         let sender_name = nbt::read_network(r)?;
-        let target_name = if r.bool()? { nbt::read_network(r)? } else { None };
-        Ok(DisguisedChat { message, chat_type, sender_name, target_name })
+        let target_name = if r.bool()? {
+            nbt::read_network(r)?
+        } else {
+            None
+        };
+        Ok(DisguisedChat {
+            message,
+            chat_type,
+            sender_name,
+            target_name,
+        })
     }
 }
 
@@ -790,7 +939,10 @@ impl Packet for SystemChat {
         w.bool(self.overlay);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SystemChat { content: nbt::read_network(r)?, overlay: r.bool()? })
+        Ok(SystemChat {
+            content: nbt::read_network(r)?,
+            overlay: r.bool()?,
+        })
     }
 }
 
@@ -837,34 +989,132 @@ packet_enum!(Clientbound {
 impl Clientbound {
     /// Human-readable name for well-known play packet ids, for logging unknown packets.
     pub fn name_of(id: i32) -> &'static str {
-        PLAY_CLIENTBOUND_NAMES.get(id as usize).copied().unwrap_or("?")
+        PLAY_CLIENTBOUND_NAMES
+            .get(id as usize)
+            .copied()
+            .unwrap_or("?")
     }
 }
 
 /// Names of all 1.20.4 clientbound play packets, indexed by id.
 pub const PLAY_CLIENTBOUND_NAMES: [&str; 0x75] = [
-    "bundle_delimiter", "spawn_entity", "spawn_experience_orb", "entity_animation", "award_statistics",
-    "acknowledge_block_change", "set_block_destroy_stage", "block_entity_data", "block_action", "block_update",
-    "boss_bar", "change_difficulty", "chunk_batch_finished", "chunk_batch_start", "chunk_biomes", "clear_titles",
-    "command_suggestions", "commands", "close_container", "set_container_content", "set_container_property",
-    "set_container_slot", "set_cooldown", "chat_suggestions", "plugin_message", "damage_event", "delete_message",
-    "disconnect", "disguised_chat", "entity_event", "explosion", "unload_chunk", "game_event", "open_horse_screen",
-    "hurt_animation", "initialize_world_border", "keep_alive", "chunk_data_and_light", "world_event", "particle",
-    "update_light", "login", "map_data", "merchant_offers", "update_entity_position",
-    "update_entity_position_and_rotation", "update_entity_rotation", "move_vehicle", "open_book", "open_screen",
-    "open_sign_editor", "ping", "ping_response", "place_ghost_recipe", "player_abilities", "player_chat",
-    "end_combat", "enter_combat", "combat_death", "player_info_remove", "player_info_update", "look_at",
-    "synchronize_player_position", "update_recipe_book", "remove_entities", "remove_entity_effect", "reset_score",
-    "remove_resource_pack", "add_resource_pack", "respawn", "set_head_rotation", "update_section_blocks",
-    "select_advancements_tab", "server_data", "set_action_bar_text", "set_border_center", "set_border_lerp_size",
-    "set_border_size", "set_border_warning_delay", "set_border_warning_distance", "set_camera", "set_held_item",
-    "set_center_chunk", "set_render_distance", "set_default_spawn_position", "display_objective",
-    "set_entity_metadata", "link_entities", "set_entity_velocity", "set_equipment", "set_experience", "set_health",
-    "update_objectives", "set_passengers", "update_teams", "update_score", "set_simulation_distance",
-    "set_subtitle_text", "update_time", "set_title_text", "set_title_animation_times", "entity_sound_effect",
-    "sound_effect", "start_configuration", "stop_sound", "system_chat", "set_tab_list_header_and_footer",
-    "tag_query_response", "pickup_item", "teleport_entity", "set_ticking_state", "step_tick", "update_advancements",
-    "update_attributes", "entity_effect", "update_recipes", "update_tags",
+    "bundle_delimiter",
+    "spawn_entity",
+    "spawn_experience_orb",
+    "entity_animation",
+    "award_statistics",
+    "acknowledge_block_change",
+    "set_block_destroy_stage",
+    "block_entity_data",
+    "block_action",
+    "block_update",
+    "boss_bar",
+    "change_difficulty",
+    "chunk_batch_finished",
+    "chunk_batch_start",
+    "chunk_biomes",
+    "clear_titles",
+    "command_suggestions",
+    "commands",
+    "close_container",
+    "set_container_content",
+    "set_container_property",
+    "set_container_slot",
+    "set_cooldown",
+    "chat_suggestions",
+    "plugin_message",
+    "damage_event",
+    "delete_message",
+    "disconnect",
+    "disguised_chat",
+    "entity_event",
+    "explosion",
+    "unload_chunk",
+    "game_event",
+    "open_horse_screen",
+    "hurt_animation",
+    "initialize_world_border",
+    "keep_alive",
+    "chunk_data_and_light",
+    "world_event",
+    "particle",
+    "update_light",
+    "login",
+    "map_data",
+    "merchant_offers",
+    "update_entity_position",
+    "update_entity_position_and_rotation",
+    "update_entity_rotation",
+    "move_vehicle",
+    "open_book",
+    "open_screen",
+    "open_sign_editor",
+    "ping",
+    "ping_response",
+    "place_ghost_recipe",
+    "player_abilities",
+    "player_chat",
+    "end_combat",
+    "enter_combat",
+    "combat_death",
+    "player_info_remove",
+    "player_info_update",
+    "look_at",
+    "synchronize_player_position",
+    "update_recipe_book",
+    "remove_entities",
+    "remove_entity_effect",
+    "reset_score",
+    "remove_resource_pack",
+    "add_resource_pack",
+    "respawn",
+    "set_head_rotation",
+    "update_section_blocks",
+    "select_advancements_tab",
+    "server_data",
+    "set_action_bar_text",
+    "set_border_center",
+    "set_border_lerp_size",
+    "set_border_size",
+    "set_border_warning_delay",
+    "set_border_warning_distance",
+    "set_camera",
+    "set_held_item",
+    "set_center_chunk",
+    "set_render_distance",
+    "set_default_spawn_position",
+    "display_objective",
+    "set_entity_metadata",
+    "link_entities",
+    "set_entity_velocity",
+    "set_equipment",
+    "set_experience",
+    "set_health",
+    "update_objectives",
+    "set_passengers",
+    "update_teams",
+    "update_score",
+    "set_simulation_distance",
+    "set_subtitle_text",
+    "update_time",
+    "set_title_text",
+    "set_title_animation_times",
+    "entity_sound_effect",
+    "sound_effect",
+    "start_configuration",
+    "stop_sound",
+    "system_chat",
+    "set_tab_list_header_and_footer",
+    "tag_query_response",
+    "pickup_item",
+    "teleport_entity",
+    "set_ticking_state",
+    "step_tick",
+    "update_advancements",
+    "update_attributes",
+    "entity_effect",
+    "update_recipes",
+    "update_tags",
 ];
 
 // ---- Serverbound ----
@@ -882,10 +1132,19 @@ impl Packet for ChatCommand {
     const ID: i32 = 0x04;
     fn encode(&self, w: &mut Writer) {
         // No argument signatures, no acknowledged messages (count 0, 20-bit fixed bitset).
-        w.string(&self.command).i64(self.timestamp).i64(self.salt).varint(0).varint(0).bytes(&[0, 0, 0]);
+        w.string(&self.command)
+            .i64(self.timestamp)
+            .i64(self.salt)
+            .varint(0)
+            .varint(0)
+            .bytes(&[0, 0, 0]);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        let p = ChatCommand { command: r.string(256)?, timestamp: r.i64()?, salt: r.i64()? };
+        let p = ChatCommand {
+            command: r.string(256)?,
+            timestamp: r.i64()?,
+            salt: r.i64()?,
+        };
         let sigs = r.len("argument signatures", 8)?;
         for _ in 0..sigs {
             r.string(16)?;
@@ -908,10 +1167,19 @@ pub struct ChatMessage {
 impl Packet for ChatMessage {
     const ID: i32 = 0x05;
     fn encode(&self, w: &mut Writer) {
-        w.string(&self.message).i64(self.timestamp).i64(self.salt).bool(false).varint(0).bytes(&[0, 0, 0]);
+        w.string(&self.message)
+            .i64(self.timestamp)
+            .i64(self.salt)
+            .bool(false)
+            .varint(0)
+            .bytes(&[0, 0, 0]);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        let p = ChatMessage { message: r.string(256)?, timestamp: r.i64()?, salt: r.i64()? };
+        let p = ChatMessage {
+            message: r.string(256)?,
+            timestamp: r.i64()?,
+            salt: r.i64()?,
+        };
         if r.bool()? {
             r.bytes(256)?;
         }
@@ -943,7 +1211,12 @@ impl Packet for SetPlayerPosition {
         w.f64(self.x).f64(self.y).f64(self.z).bool(self.on_ground);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetPlayerPosition { x: r.f64()?, y: r.f64()?, z: r.f64()?, on_ground: r.bool()? })
+        Ok(SetPlayerPosition {
+            x: r.f64()?,
+            y: r.f64()?,
+            z: r.f64()?,
+            on_ground: r.bool()?,
+        })
     }
 }
 
@@ -960,7 +1233,12 @@ pub struct SetPlayerPositionRotation {
 impl Packet for SetPlayerPositionRotation {
     const ID: i32 = 0x18;
     fn encode(&self, w: &mut Writer) {
-        w.f64(self.x).f64(self.y).f64(self.z).f32(self.yaw).f32(self.pitch).bool(self.on_ground);
+        w.f64(self.x)
+            .f64(self.y)
+            .f64(self.z)
+            .f32(self.yaw)
+            .f32(self.pitch)
+            .bool(self.on_ground);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
         Ok(SetPlayerPositionRotation {
@@ -987,7 +1265,11 @@ impl Packet for SetPlayerRotation {
         w.f32(self.yaw).f32(self.pitch).bool(self.on_ground);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(SetPlayerRotation { yaw: r.f32()?, pitch: r.f32()?, on_ground: r.bool()? })
+        Ok(SetPlayerRotation {
+            yaw: r.f32()?,
+            pitch: r.f32()?,
+            on_ground: r.bool()?,
+        })
     }
 }
 
@@ -1017,10 +1299,16 @@ impl PlayerCommand {
 impl Packet for PlayerCommand {
     const ID: i32 = 0x22;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.entity_id).varint(self.action).varint(self.data);
+        w.varint(self.entity_id)
+            .varint(self.action)
+            .varint(self.data);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(PlayerCommand { entity_id: r.varint()?, action: r.varint()?, data: r.varint()? })
+        Ok(PlayerCommand {
+            entity_id: r.varint()?,
+            action: r.varint()?,
+            data: r.varint()?,
+        })
     }
 }
 
@@ -1044,10 +1332,18 @@ impl PlayerAction {
 impl Packet for PlayerAction {
     const ID: i32 = 0x21;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.status).position_packed(self.pos).u8(self.face).varint(self.sequence);
+        w.varint(self.status)
+            .position_packed(self.pos)
+            .u8(self.face)
+            .varint(self.sequence);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(PlayerAction { status: r.varint()?, pos: r.position_packed()?, face: r.u8()?, sequence: r.varint()? })
+        Ok(PlayerAction {
+            status: r.varint()?,
+            pos: r.position_packed()?,
+            face: r.u8()?,
+            sequence: r.varint()?,
+        })
     }
 }
 
@@ -1075,8 +1371,14 @@ pub struct UseItemOn {
 impl Packet for UseItemOn {
     const ID: i32 = 0x35;
     fn encode(&self, w: &mut Writer) {
-        w.varint(self.hand).position_packed(self.pos).varint(self.face);
-        w.f32(self.cursor[0]).f32(self.cursor[1]).f32(self.cursor[2]).bool(self.inside).varint(self.sequence);
+        w.varint(self.hand)
+            .position_packed(self.pos)
+            .varint(self.face);
+        w.f32(self.cursor[0])
+            .f32(self.cursor[1])
+            .f32(self.cursor[2])
+            .bool(self.inside)
+            .varint(self.sequence);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
         Ok(UseItemOn {
@@ -1103,7 +1405,10 @@ impl Packet for UseItem {
         w.varint(self.hand).varint(self.sequence);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(UseItem { hand: r.varint()?, sequence: r.varint()? })
+        Ok(UseItem {
+            hand: r.varint()?,
+            sequence: r.varint()?,
+        })
     }
 }
 
@@ -1146,7 +1451,10 @@ mod tests {
             previous_game_mode: -1,
             is_debug: false,
             is_flat: true,
-            death_location: Some(DeathLocation { dimension: "minecraft:the_nether".into(), pos: BlockPos { x: -5, y: 70, z: 9 } }),
+            death_location: Some(DeathLocation {
+                dimension: "minecraft:the_nether".into(),
+                pos: BlockPos { x: -5, y: 70, z: 9 },
+            }),
             portal_cooldown: 0,
         }
     }
@@ -1157,35 +1465,103 @@ mod tests {
         round_trip(ChunkBatchFinished(81));
         round_trip(ChunkBatchStart);
         round_trip(CPluginMessage(PluginMessage::brand("vanilla")));
-        round_trip(Disconnect { reason: Some(Nbt::Compound(vec![("text".into(), Nbt::String("bye".into()))])) });
+        round_trip(Disconnect {
+            reason: Some(Nbt::Compound(vec![(
+                "text".into(),
+                Nbt::String("bye".into()),
+            )])),
+        });
         round_trip(UnloadChunk { x: -3, z: 7 });
-        round_trip(GameEvent { event: GameEvent::WAIT_FOR_CHUNKS, value: 0.0 });
+        round_trip(GameEvent {
+            event: GameEvent::WAIT_FOR_CHUNKS,
+            value: 0.0,
+        });
         round_trip(CKeepAlive(123));
         round_trip(BlockChangedAck(12));
-        let stone = Some(Slot { item: 1, count: 64, nbt: None });
-        let named = Some(Slot { item: 802, count: 1, nbt: Some(Nbt::Compound(vec![("Damage".into(), Nbt::Int(3))])) });
-        round_trip(SetContainerContent { window: 0, state_id: 4, slots: vec![None, stone.clone(), named.clone()], carried: None });
-        round_trip(SetContainerSlot { window: 0, state_id: 5, slot: 36, item: named });
+        let stone = Some(Slot {
+            item: 1,
+            count: 64,
+            nbt: None,
+        });
+        let named = Some(Slot {
+            item: 802,
+            count: 1,
+            nbt: Some(Nbt::Compound(vec![("Damage".into(), Nbt::Int(3))])),
+        });
+        round_trip(SetContainerContent {
+            window: 0,
+            state_id: 4,
+            slots: vec![None, stone.clone(), named.clone()],
+            carried: None,
+        });
+        round_trip(SetContainerSlot {
+            window: 0,
+            state_id: 5,
+            slot: 36,
+            item: named,
+        });
         round_trip(CSetHeldItem(3));
-        round_trip(SpawnEntity { id: 7, uuid: 0x1234, kind: 117, pos: [1.5, 64.0, -3.25], pitch: 0, yaw: 64, head_yaw: 70, data: 0, velocity: [0, -100, 3] });
+        round_trip(SpawnEntity {
+            id: 7,
+            uuid: 0x1234,
+            kind: 117,
+            pos: [1.5, 64.0, -3.25],
+            pitch: 0,
+            yaw: 64,
+            head_yaw: 70,
+            data: 0,
+            velocity: [0, -100, 3],
+        });
         round_trip(RemoveEntities(vec![7, 300000]));
-        let m = MoveEntity { id: 7, delta: Some([4096, -2, 0]), rotation: Some([12, 250]), on_ground: true };
+        let m = MoveEntity {
+            id: 7,
+            delta: Some([4096, -2, 0]),
+            rotation: Some([12, 250]),
+            on_ground: true,
+        };
         round_trip(MoveEntityPosRot(m));
-        round_trip(MoveEntityPos(MoveEntity { rotation: None, ..m }));
+        round_trip(MoveEntityPos(MoveEntity {
+            rotation: None,
+            ..m
+        }));
         round_trip(MoveEntityRot(MoveEntity { delta: None, ..m }));
-        round_trip(TeleportEntity { id: 7, pos: [0.5, 70.0, 0.5], yaw: 128, pitch: 3, on_ground: false });
-        round_trip(RotateHead { id: 7, head_yaw: 200 });
-        round_trip(CPlayerAbilities { flags: CPlayerAbilities::MAY_FLY | CPlayerAbilities::FLYING, flying_speed: 0.05, walking_speed: 0.1 });
-        round_trip(SetEntityMotion { entity_id: 5, velocity: [-120, 3360, 0] });
+        round_trip(TeleportEntity {
+            id: 7,
+            pos: [0.5, 70.0, 0.5],
+            yaw: 128,
+            pitch: 3,
+            on_ground: false,
+        });
+        round_trip(RotateHead {
+            id: 7,
+            head_yaw: 200,
+        });
+        round_trip(CPlayerAbilities {
+            flags: CPlayerAbilities::MAY_FLY | CPlayerAbilities::FLYING,
+            flying_speed: 0.05,
+            walking_speed: 0.1,
+        });
+        round_trip(SetEntityMotion {
+            entity_id: 5,
+            velocity: [-120, 3360, 0],
+        });
         round_trip(UpdateAttributes {
             entity_id: 5,
             attributes: vec![AttributeSnapshot {
                 key: "minecraft:generic.movement_speed".into(),
                 base: 0.1,
-                modifiers: vec![AttributeModifier { uuid: 0x662A6B8D_DA3E_4C1C_8813_96EA6097278D, amount: 0.3, operation: 2 }],
+                modifiers: vec![AttributeModifier {
+                    uuid: 0x662A6B8D_DA3E_4C1C_8813_96EA6097278D,
+                    amount: 0.3,
+                    operation: 2,
+                }],
             }],
         });
-        round_trip(ChunkData { x: 1, z: -1, data: vec![10, 0, 0] });
+        round_trip(ChunkData {
+            x: 1,
+            z: -1,
+            data: vec![10, 0, 0],
+        });
         round_trip(Login {
             entity_id: 17,
             hardcore: false,
@@ -1199,15 +1575,42 @@ mod tests {
             spawn: spawn(),
         });
         round_trip(Ping(5));
-        round_trip(SyncPosition { x: 1.5, y: 64.0, z: -2.5, yaw: 90.0, pitch: 0.0, flags: 0x18, teleport_id: 1 });
+        round_trip(SyncPosition {
+            x: 1.5,
+            y: 64.0,
+            z: -2.5,
+            yaw: 90.0,
+            pitch: 0.0,
+            flags: 0x18,
+            teleport_id: 1,
+        });
         round_trip(CRemoveResourcePack(RemoveResourcePack { uuid: None }));
-        round_trip(Respawn { spawn: SpawnInfo { death_location: None, ..spawn() }, data_kept: 3 });
+        round_trip(Respawn {
+            spawn: SpawnInfo {
+                death_location: None,
+                ..spawn()
+            },
+            data_kept: 3,
+        });
         round_trip(SetCenterChunk { x: -1, z: 2 });
-        round_trip(SetDefaultSpawn { pos: BlockPos { x: 0, y: 64, z: 0 }, angle: 0.0 });
-        round_trip(SetHealth { health: 20.0, food: 20, saturation: 5.0 });
-        round_trip(UpdateTime { world_age: 1, time_of_day: -6000 });
+        round_trip(SetDefaultSpawn {
+            pos: BlockPos { x: 0, y: 64, z: 0 },
+            angle: 0.0,
+        });
+        round_trip(SetHealth {
+            health: 20.0,
+            food: 20,
+            saturation: 5.0,
+        });
+        round_trip(UpdateTime {
+            world_age: 1,
+            time_of_day: -6000,
+        });
         round_trip(StartConfiguration);
-        round_trip(SystemChat { content: Some(Nbt::String("hi".into())), overlay: false });
+        round_trip(SystemChat {
+            content: Some(Nbt::String("hi".into())),
+            overlay: false,
+        });
         round_trip(PlayerChat {
             sender: 7,
             message: "hello".into(),
@@ -1228,30 +1631,89 @@ mod tests {
     #[test]
     fn serverbound_round_trips() {
         round_trip(ConfirmTeleport(1));
-        round_trip(ChatCommand { command: "gamemode creative".into(), timestamp: 1, salt: 2 });
-        round_trip(ChatMessage { message: "привет".into(), timestamp: 3, salt: 4 });
+        round_trip(ChatCommand {
+            command: "gamemode creative".into(),
+            timestamp: 1,
+            salt: 2,
+        });
+        round_trip(ChatMessage {
+            message: "привет".into(),
+            timestamp: 3,
+            salt: 4,
+        });
         round_trip(ChunkBatchReceived(9.5));
         round_trip(ClientCommand(0));
         round_trip(SPlayerAbilities(CPlayerAbilities::FLYING));
-        round_trip(PlayerCommand { entity_id: 42, action: PlayerCommand::START_SPRINTING, data: 0 });
-        round_trip(PlayerAction { status: PlayerAction::START_DESTROY_BLOCK, pos: BlockPos { x: -5, y: 64, z: 1000 }, face: 1, sequence: 7 });
+        round_trip(PlayerCommand {
+            entity_id: 42,
+            action: PlayerCommand::START_SPRINTING,
+            data: 0,
+        });
+        round_trip(PlayerAction {
+            status: PlayerAction::START_DESTROY_BLOCK,
+            pos: BlockPos {
+                x: -5,
+                y: 64,
+                z: 1000,
+            },
+            face: 1,
+            sequence: 7,
+        });
         round_trip(SwingArm(0));
         round_trip(SSetHeldItem(8));
-        round_trip(UseItemOn { hand: 0, pos: BlockPos { x: 1, y: -60, z: -2 }, face: 3, cursor: [0.5, 1.0, 0.25], inside: false, sequence: 8 });
-        round_trip(UseItem { hand: 0, sequence: 9 });
+        round_trip(UseItemOn {
+            hand: 0,
+            pos: BlockPos {
+                x: 1,
+                y: -60,
+                z: -2,
+            },
+            face: 3,
+            cursor: [0.5, 1.0, 0.25],
+            inside: false,
+            sequence: 8,
+        });
+        round_trip(UseItem {
+            hand: 0,
+            sequence: 9,
+        });
         round_trip(SClientInformation(ClientInformation::default()));
         round_trip(AcknowledgeConfiguration);
         round_trip(SKeepAlive(-9));
-        round_trip(SetPlayerPosition { x: 0.5, y: 65.0, z: 0.5, on_ground: true });
-        round_trip(SetPlayerPositionRotation { x: 0.5, y: 65.0, z: 0.5, yaw: 1.0, pitch: 2.0, on_ground: false });
-        round_trip(SetPlayerRotation { yaw: 90.0, pitch: -12.5, on_ground: true });
+        round_trip(SetPlayerPosition {
+            x: 0.5,
+            y: 65.0,
+            z: 0.5,
+            on_ground: true,
+        });
+        round_trip(SetPlayerPositionRotation {
+            x: 0.5,
+            y: 65.0,
+            z: 0.5,
+            yaw: 1.0,
+            pitch: 2.0,
+            on_ground: false,
+        });
+        round_trip(SetPlayerRotation {
+            yaw: 90.0,
+            pitch: -12.5,
+            on_ground: true,
+        });
         round_trip(SetPlayerOnGround(true));
         round_trip(Pong(5));
     }
 
     #[test]
     fn relative_teleport() {
-        let p = SyncPosition { x: 1.0, y: 0.0, z: 5.0, yaw: 10.0, pitch: 0.0, flags: SyncPosition::REL_X | SyncPosition::REL_YAW, teleport_id: 0 };
+        let p = SyncPosition {
+            x: 1.0,
+            y: 0.0,
+            z: 5.0,
+            yaw: 10.0,
+            pitch: 0.0,
+            flags: SyncPosition::REL_X | SyncPosition::REL_YAW,
+            teleport_id: 0,
+        };
         let (pos, rot) = p.apply([10.0, 70.0, 3.0], [80.0, 15.0]);
         assert_eq!(pos, [11.0, 0.0, 5.0]);
         assert_eq!(rot, [90.0, 0.0]);
@@ -1260,8 +1722,14 @@ mod tests {
     #[test]
     fn names_table_matches_ids() {
         assert_eq!(Clientbound::name_of(Login::ID), "login");
-        assert_eq!(Clientbound::name_of(SyncPosition::ID), "synchronize_player_position");
-        assert_eq!(Clientbound::name_of(StartConfiguration::ID), "start_configuration");
+        assert_eq!(
+            Clientbound::name_of(SyncPosition::ID),
+            "synchronize_player_position"
+        );
+        assert_eq!(
+            Clientbound::name_of(StartConfiguration::ID),
+            "start_configuration"
+        );
         assert_eq!(Clientbound::name_of(SystemChat::ID), "system_chat");
         assert_eq!(Clientbound::name_of(SetHealth::ID), "set_health");
         assert_eq!(Clientbound::name_of(0x74), "update_tags");

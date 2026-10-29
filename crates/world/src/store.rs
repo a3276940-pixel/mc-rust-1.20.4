@@ -31,7 +31,14 @@ pub struct World {
 
 impl World {
     pub fn new(shape: WorldShape, view_distance: i32) -> Self {
-        World { shape, chunks: HashMap::new(), center: (0, 0), view_distance, dirty: Vec::new(), removed: Vec::new() }
+        World {
+            shape,
+            chunks: HashMap::new(),
+            center: (0, 0),
+            view_distance,
+            dirty: Vec::new(),
+            removed: Vec::new(),
+        }
     }
 
     /// Dimension change or respawn: drop everything.
@@ -122,7 +129,9 @@ impl World {
             block_light: vec![0; N3],
             biomes: vec![0; 256],
         };
-        let near: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| std::array::from_fn(|dx| self.chunks.get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))));
+        let near: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+            std::array::from_fn(|dx| self.chunks.get(&(cx + dx as i32 - 1, cz + dz as i32 - 1)))
+        });
         let y0 = sy * 16;
         for ly in 0..18 {
             let y = y0 + ly as i32 - 1;
@@ -156,7 +165,9 @@ impl World {
 
     /// True if the section holds no blocks at all (nothing to mesh).
     pub fn section_empty(&self, cx: i32, sy: i32, cz: i32) -> bool {
-        let Some(c) = self.chunks.get(&(cx, cz)) else { return true };
+        let Some(c) = self.chunks.get(&(cx, cz)) else {
+            return true;
+        };
         let i = sy - (self.shape.min_y >> 4);
         i < 0 || i as usize >= c.sections.len() || c.sections[i as usize].block_count == 0
     }
@@ -195,13 +206,22 @@ impl World {
     pub fn apply_section_update(&mut self, body: &[u8]) -> Result<usize> {
         let mut r = Reader::new(body);
         let sp = r.i64()?;
-        let (sx, sy, sz) = ((sp >> 42) as i32, (sp << 44 >> 44) as i32, (sp << 22 >> 42) as i32);
+        let (sx, sy, sz) = (
+            (sp >> 42) as i32,
+            (sp << 44 >> 44) as i32,
+            (sp << 22 >> 42) as i32,
+        );
         let n = r.len("section blocks", 4096)?;
         for _ in 0..n {
             let v = r.varlong()?;
             let state = (v >> 12) as u16;
             let (lx, lz, ly) = ((v >> 8) & 15, (v >> 4) & 15, v & 15);
-            self.set_block(sx * 16 + lx as i32, sy * 16 + ly as i32, sz * 16 + lz as i32, BlockState(state));
+            self.set_block(
+                sx * 16 + lx as i32,
+                sy * 16 + ly as i32,
+                sz * 16 + lz as i32,
+                BlockState(state),
+            );
         }
         r.expect_end("update section blocks")?;
         Ok(n)
@@ -233,7 +253,11 @@ mod tests {
     use mc_protocol::Writer;
 
     fn real_chunk() -> Vec<u8> {
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/vanilla_net_5_-2.bin")).unwrap()
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/vanilla_net_5_-2.bin"
+        ))
+        .unwrap()
     }
 
     /// The fixture body with its chunk coordinates rewritten.
@@ -249,7 +273,10 @@ mod tests {
         let mut w = World::new(WorldShape::OVERWORLD, 8);
         assert_eq!(w.load_chunk(&real_chunk()).unwrap(), (5, -2));
         assert_eq!(w.block(80, -64, -32).name(), "bedrock");
-        assert!(w.block(1000, 70, 1000).is_air(), "unloaded chunks read as air");
+        assert!(
+            w.block(1000, 70, 1000).is_air(),
+            "unloaded chunks read as air"
+        );
         assert_eq!(w.take_dirty(), vec![(5, -2)]);
         w.unload(5, -2);
         assert!(w.is_empty());
@@ -276,7 +303,12 @@ mod tests {
         let diamond = BlockState::from_name("diamond_block", &[]).unwrap();
 
         let mut b = Writer::new();
-        b.position_packed(BlockPos { x: 81, y: 200, z: -31 }).varint(diamond.0 as i32);
+        b.position_packed(BlockPos {
+            x: 81,
+            y: 200,
+            z: -31,
+        })
+        .varint(diamond.0 as i32);
         w.apply_block_update(&b.buf).unwrap();
         assert_eq!(w.block(81, 200, -31), diamond);
         assert_eq!(w.take_dirty(), vec![(5, -2)]);

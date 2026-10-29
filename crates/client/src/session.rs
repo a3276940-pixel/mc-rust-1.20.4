@@ -73,13 +73,33 @@ impl SessionConfig {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    LoggedIn { uuid: u128, username: String, compression: Option<i32>, encrypted: bool },
+    LoggedIn {
+        uuid: u128,
+        username: String,
+        compression: Option<i32>,
+        encrypted: bool,
+    },
     /// Registry codec received during configuration (dimension heights, biomes; see mc-world).
-    Registries { codec: Arc<Nbt> },
-    Joined { entity_id: i32, dimension: String, dimension_type: String, game_mode: u8, view_distance: i32 },
-    Respawned { dimension: String, dimension_type: String, game_mode: u8 },
+    Registries {
+        codec: Arc<Nbt>,
+    },
+    Joined {
+        entity_id: i32,
+        dimension: String,
+        dimension_type: String,
+        game_mode: u8,
+        view_distance: i32,
+    },
+    Respawned {
+        dimension: String,
+        dimension_type: String,
+        game_mode: u8,
+    },
     /// Position after a server teleport (already confirmed). Not sent with `app_moves_player`.
-    Teleported { pos: [f64; 3], rot: [f32; 2] },
+    Teleported {
+        pos: [f64; 3],
+        rot: [f32; 2],
+    },
     /// Synchronize Player Position for the app to apply and confirm (`app_moves_player`).
     SyncPosition(play::SyncPosition),
     GameMode(u8),
@@ -99,19 +119,48 @@ pub enum Event {
     EntityTeleported(play::TeleportEntity),
     EntityHeadTurned(play::RotateHead),
     /// Full Chunk Data and Update Light body (including the x/z header), for the world module.
-    ChunkLoaded { x: i32, z: i32, body: Vec<u8> },
-    ChunkUnloaded { x: i32, z: i32 },
+    ChunkLoaded {
+        x: i32,
+        z: i32,
+        body: Vec<u8>,
+    },
+    ChunkUnloaded {
+        x: i32,
+        z: i32,
+    },
     /// Raw bodies of world-update packets; their layouts are owned by mc-world.
-    BlockUpdate { body: Vec<u8> },
-    SectionUpdate { body: Vec<u8> },
-    LightUpdate { body: Vec<u8> },
-    CenterChunk { x: i32, z: i32 },
-    Chat { text: String, overlay: bool },
+    BlockUpdate {
+        body: Vec<u8>,
+    },
+    SectionUpdate {
+        body: Vec<u8>,
+    },
+    LightUpdate {
+        body: Vec<u8>,
+    },
+    CenterChunk {
+        x: i32,
+        z: i32,
+    },
+    Chat {
+        text: String,
+        overlay: bool,
+    },
     /// Player or disguised chat; format with the chat type's translation key (see mc-world
     /// `RegistryInfo::chat_types`), e.g. `chat.type.text` = "<%s> %s".
-    PlayerChat { chat_type: i32, sender: String, content: String, target: Option<String> },
-    Health { health: f32, food: i32 },
-    Disconnected { reason: String },
+    PlayerChat {
+        chat_type: i32,
+        sender: String,
+        content: String,
+        target: Option<String>,
+    },
+    Health {
+        health: f32,
+        food: i32,
+    },
+    Disconnected {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Default, Clone)]
@@ -141,7 +190,9 @@ struct Shared {
 impl Shared {
     fn send<P: Packet>(&self, p: &P) -> io::Result<()> {
         let mut guard = self.out.lock().unwrap();
-        let out = guard.as_mut().ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "not connected"))?;
+        let out = guard
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "not connected"))?;
         let bytes = out.writer.encode(P::ID, &p.to_body());
         out.stream.write_all(&bytes)?;
         let mut s = self.stats.lock().unwrap();
@@ -161,7 +212,11 @@ impl Session {
     /// Start connecting on a background thread. Progress and errors arrive as events.
     pub fn start(cfg: SessionConfig, platform: Arc<dyn Platform>) -> Session {
         let (tx, rx) = mpsc::channel();
-        let shared = Arc::new(Shared { out: Mutex::new(None), stats: Mutex::default(), stop: AtomicBool::new(false) });
+        let shared = Arc::new(Shared {
+            out: Mutex::new(None),
+            stats: Mutex::default(),
+            stop: AtomicBool::new(false),
+        });
         let sh = shared.clone();
         let thread = std::thread::Builder::new()
             .name("mc-net".into())
@@ -177,7 +232,11 @@ impl Session {
                 let _ = tx.send(Event::Disconnected { reason });
             })
             .expect("spawn network thread");
-        Session { events: rx, shared, thread: Some(thread) }
+        Session {
+            events: rx,
+            shared,
+            thread: Some(thread),
+        }
     }
 
     pub fn try_event(&self) -> Option<Event> {
@@ -264,11 +323,29 @@ impl Ctx<'_> {
 }
 
 /// Returns the disconnect reason.
-fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sender<Event>) -> Result<String, ClientError> {
-    platform.log(Level::Info, &format!("connecting to {}:{} as {:?}", cfg.host, cfg.port, cfg.account));
+fn run(
+    cfg: &SessionConfig,
+    platform: &dyn Platform,
+    shared: &Shared,
+    tx: &Sender<Event>,
+) -> Result<String, ClientError> {
+    platform.log(
+        Level::Info,
+        &format!(
+            "connecting to {}:{} as {:?}",
+            cfg.host, cfg.port, cfg.account
+        ),
+    );
     let mut c = Conn::connect(&cfg.host, cfg.port, cfg.connect_timeout)?;
     c.stream.set_read_timeout(Some(cfg.read_timeout))?;
-    let lr = conn::login(&mut c, &cfg.host, cfg.port, &cfg.account, platform, cfg.translator.as_ref())?;
+    let lr = conn::login(
+        &mut c,
+        &cfg.host,
+        cfg.port,
+        &cfg.account,
+        platform,
+        cfg.translator.as_ref(),
+    )?;
     platform.log(
         Level::Info,
         &format!(
@@ -287,14 +364,21 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
     });
 
     // Split: the writer half goes behind a mutex so other threads can send.
-    let Conn { stream, mut reader, writer } = c;
+    let Conn {
+        stream,
+        mut reader,
+        writer,
+    } = c;
     let write_stream = stream.try_clone()?;
     {
         let mut s = shared.stats.lock().unwrap();
         s.bytes_in = reader.bytes_in;
         s.bytes_out = writer.bytes_out;
     }
-    *shared.out.lock().unwrap() = Some(Outbound { stream: write_stream, writer });
+    *shared.out.lock().unwrap() = Some(Outbound {
+        stream: write_stream,
+        writer,
+    });
     if shared.stop.load(Ordering::SeqCst) {
         return Ok("stopped".into());
     }
@@ -335,10 +419,16 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
                 }
             }
             None => match stream.read(&mut buf) {
-                Ok(0) if shared.stop.load(Ordering::SeqCst) => return Ok("disconnected by client".into()),
+                Ok(0) if shared.stop.load(Ordering::SeqCst) => {
+                    return Ok("disconnected by client".into())
+                }
                 Ok(0) => return Ok("connection closed by server".into()),
                 Ok(n) => reader.feed(&buf[..n]),
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
                 Err(e) if shared.stop.load(Ordering::SeqCst) => {
                     let _ = e;
                     return Ok("disconnected by client".into());
@@ -364,15 +454,26 @@ fn run(cfg: &SessionConfig, platform: &dyn Platform, shared: &Shared, tx: &Sende
 fn tick(ctx: &mut Ctx) -> Result<(), ClientError> {
     ctx.ticks += 1;
     // Vanilla sends a position at least once every 20 ticks even when idle.
-    if ctx.state == State::Play && ctx.positioned && !ctx.cfg.app_moves_player && ctx.ticks % 20 == 0 {
-        ctx.send(&play::SetPlayerPosition { x: ctx.pos[0], y: ctx.pos[1], z: ctx.pos[2], on_ground: true })?;
+    if ctx.state == State::Play
+        && ctx.positioned
+        && !ctx.cfg.app_moves_player
+        && ctx.ticks % 20 == 0
+    {
+        ctx.send(&play::SetPlayerPosition {
+            x: ctx.pos[0],
+            y: ctx.pos[1],
+            z: ctx.pos[2],
+            on_ground: true,
+        })?;
     }
     Ok(())
 }
 
 fn enter_configuration(ctx: &Ctx) -> Result<(), ClientError> {
     ctx.send(&config::SClientInformation(ctx.cfg.client_info.clone()))?;
-    ctx.send(&config::SPluginMessage(PluginMessage::brand(&ctx.cfg.brand)))?;
+    ctx.send(&config::SPluginMessage(PluginMessage::brand(
+        &ctx.cfg.brand,
+    )))?;
     Ok(())
 }
 
@@ -385,14 +486,26 @@ fn note_unknown(ctx: &Ctx, id: i32, len: usize) {
         *n == 1
     };
     if first {
-        let name = if ctx.state == State::Play { play::Clientbound::name_of(id) } else { "?" };
-        ctx.log(Level::Debug, &format!("unhandled {} packet 0x{id:02X} {name} ({len} bytes)", ctx.state.name()));
+        let name = if ctx.state == State::Play {
+            play::Clientbound::name_of(id)
+        } else {
+            "?"
+        };
+        ctx.log(
+            Level::Debug,
+            &format!(
+                "unhandled {} packet 0x{id:02X} {name} ({len} bytes)",
+                ctx.state.name()
+            ),
+        );
     }
 }
 
 fn reason_text(ctx: &Ctx, r: &Option<Nbt>) -> String {
     let tr = ctx.cfg.translator.as_ref().map(Translator::as_fn);
-    r.as_ref().map(|n| text::nbt_to_plain_with(n, tr)).unwrap_or_default()
+    r.as_ref()
+        .map(|n| text::nbt_to_plain_with(n, tr))
+        .unwrap_or_default()
 }
 
 /// Returns Some(reason) when the session should end.
@@ -408,7 +521,13 @@ fn decode_or_log<T>(ctx: &Ctx, id: i32, r: mc_protocol::codec::Result<T>) -> Opt
         Ok(v) => Some(v),
         Err(e) => {
             ctx.shared.stats.lock().unwrap().decode_errors += 1;
-            ctx.log(Level::Warn, &format!("failed to decode {} packet 0x{id:02X}: {e}", ctx.state.name()));
+            ctx.log(
+                Level::Warn,
+                &format!(
+                    "failed to decode {} packet 0x{id:02X}: {e}",
+                    ctx.state.name()
+                ),
+            );
             None
         }
     }
@@ -416,7 +535,9 @@ fn decode_or_log<T>(ctx: &Ctx, id: i32, r: mc_protocol::codec::Result<T>) -> Opt
 
 fn handle_config(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientError> {
     use config::Clientbound as C;
-    let Some(pkt) = decode_or_log(ctx, p.id, C::decode(p.id, &p.body)) else { return Ok(None) };
+    let Some(pkt) = decode_or_log(ctx, p.id, C::decode(p.id, &p.body)) else {
+        return Ok(None);
+    };
     match pkt {
         C::Disconnect(d) => return Ok(Some(reason_text(ctx, &d.reason))),
         C::KeepAlive(config::CKeepAlive(id)) => {
@@ -427,12 +548,22 @@ fn handle_config(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientEr
         C::RegistryData(r) => {
             let codec = r.codec.unwrap_or(Nbt::Compound(Vec::new()));
             let registries = codec.as_compound().map_or(0, |c| c.len());
-            ctx.log(Level::Debug, &format!("registry codec: {registries} registries"));
-            ctx.emit(Event::Registries { codec: Arc::new(codec) });
+            ctx.log(
+                Level::Debug,
+                &format!("registry codec: {registries} registries"),
+            );
+            ctx.emit(Event::Registries {
+                codec: Arc::new(codec),
+            });
         }
         C::AddResourcePack(config::CAddResourcePack(pack)) => {
             for result in resource_pack_answers(ctx, &pack) {
-                ctx.send(&config::SResourcePackResponse(config::ResourcePackResponse { uuid: pack.uuid, result }))?;
+                ctx.send(&config::SResourcePackResponse(
+                    config::ResourcePackResponse {
+                        uuid: pack.uuid,
+                        result,
+                    },
+                ))?;
             }
         }
         C::FinishConfiguration(_) => {
@@ -440,8 +571,14 @@ fn handle_config(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientEr
             ctx.state = State::Play;
             ctx.log(Level::Debug, "configuration finished, entering play");
         }
-        C::PluginMessage(m) => ctx.log(Level::Trace, &format!("config plugin message on {}", m.0.channel)),
-        C::FeatureFlags(f) => ctx.log(Level::Debug, &format!("feature flags: {}", f.flags.join(", "))),
+        C::PluginMessage(m) => ctx.log(
+            Level::Trace,
+            &format!("config plugin message on {}", m.0.channel),
+        ),
+        C::FeatureFlags(f) => ctx.log(
+            Level::Debug,
+            &format!("feature flags: {}", f.flags.join(", ")),
+        ),
         C::UpdateTags(_) | C::RemoveResourcePack(_) => {}
         C::Unknown { id, len } => note_unknown(ctx, id, len),
     }
@@ -452,10 +589,19 @@ fn handle_config(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientEr
 /// success so the server doesn't kick us, and log that it wasn't applied.
 fn resource_pack_answers(ctx: &Ctx, pack: &config::AddResourcePack) -> Vec<i32> {
     if pack.forced {
-        ctx.log(Level::Warn, &format!("server requires resource pack {} (not applied, reporting success)", pack.url));
+        ctx.log(
+            Level::Warn,
+            &format!(
+                "server requires resource pack {} (not applied, reporting success)",
+                pack.url
+            ),
+        );
         vec![3, 4, config::PACK_SUCCESS] // accepted, downloaded, successfully loaded
     } else {
-        ctx.log(Level::Info, &format!("declining optional resource pack {}", pack.url));
+        ctx.log(
+            Level::Info,
+            &format!("declining optional resource pack {}", pack.url),
+        );
         vec![config::PACK_DECLINED]
     }
 }
@@ -490,7 +636,9 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         ctx.emit(Event::ChunkLoaded { x, z, body: p.body });
         return Ok(None);
     }
-    let Some(pkt) = decode_or_log(ctx, p.id, C::decode(p.id, &p.body)) else { return Ok(None) };
+    let Some(pkt) = decode_or_log(ctx, p.id, C::decode(p.id, &p.body)) else {
+        return Ok(None);
+    };
     match pkt {
         C::Disconnect(d) => return Ok(Some(reason_text(ctx, &d.reason))),
         C::KeepAlive(play::CKeepAlive(id)) => {
@@ -503,7 +651,11 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 Level::Info,
                 &format!(
                     "joined: entity {} in {} (type {}), game mode {}, view distance {}",
-                    l.entity_id, l.spawn.dimension_name, l.spawn.dimension_type, l.spawn.game_mode, l.view_distance
+                    l.entity_id,
+                    l.spawn.dimension_name,
+                    l.spawn.dimension_type,
+                    l.spawn.game_mode,
+                    l.view_distance
                 ),
             );
             // Vanilla re-sends client information after Login; harmless and keeps view distance in sync.
@@ -535,7 +687,10 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                 pitch: rot[1],
                 on_ground: false,
             })?;
-            ctx.log(Level::Debug, &format!("teleported to {:.2} {:.2} {:.2}", pos[0], pos[1], pos[2]));
+            ctx.log(
+                Level::Debug,
+                &format!("teleported to {:.2} {:.2} {:.2}", pos[0], pos[1], pos[2]),
+            );
             ctx.emit(Event::Teleported { pos, rot });
         }
         C::ChunkBatchStart(_) => {}
@@ -549,9 +704,15 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
             if !m.overlay {
                 ctx.log(Level::Info, &format!("[chat] {text}"));
             }
-            ctx.emit(Event::Chat { text, overlay: m.overlay });
+            ctx.emit(Event::Chat {
+                text,
+                overlay: m.overlay,
+            });
         }
-        C::SetHealth(h) => ctx.emit(Event::Health { health: h.health, food: h.food }),
+        C::SetHealth(h) => ctx.emit(Event::Health {
+            health: h.health,
+            food: h.food,
+        }),
         C::PlayerChat(m) => {
             // Filtered messages are hidden entirely (filter 1), as vanilla does by default.
             if m.filter != 1 {
@@ -560,21 +721,44 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
                     None => m.message.clone(),
                 };
                 let sender = reason_text(ctx, &m.sender_name);
-                let target = m.target_name.as_ref().map(|t| reason_text(ctx, &Some(t.clone())));
+                let target = m
+                    .target_name
+                    .as_ref()
+                    .map(|t| reason_text(ctx, &Some(t.clone())));
                 ctx.log(Level::Info, &format!("[chat] <{sender}> {content}"));
-                ctx.emit(Event::PlayerChat { chat_type: m.chat_type, sender, content, target });
+                ctx.emit(Event::PlayerChat {
+                    chat_type: m.chat_type,
+                    sender,
+                    content,
+                    target,
+                });
             }
         }
         C::DisguisedChat(m) => {
             let content = reason_text(ctx, &m.message);
             let sender = reason_text(ctx, &m.sender_name);
-            let target = m.target_name.as_ref().map(|t| reason_text(ctx, &Some(t.clone())));
+            let target = m
+                .target_name
+                .as_ref()
+                .map(|t| reason_text(ctx, &Some(t.clone())));
             ctx.log(Level::Info, &format!("[chat] [{sender}] {content}"));
-            ctx.emit(Event::PlayerChat { chat_type: m.chat_type, sender, content, target });
+            ctx.emit(Event::PlayerChat {
+                chat_type: m.chat_type,
+                sender,
+                content,
+                target,
+            });
         }
         C::Respawn(r) => {
-            ctx.log(Level::Info, &format!("respawned in {}", r.spawn.dimension_name));
-            ctx.emit(Event::Respawned { dimension: r.spawn.dimension_name, dimension_type: r.spawn.dimension_type, game_mode: r.spawn.game_mode });
+            ctx.log(
+                Level::Info,
+                &format!("respawned in {}", r.spawn.dimension_name),
+            );
+            ctx.emit(Event::Respawned {
+                dimension: r.spawn.dimension_name,
+                dimension_type: r.spawn.dimension_type,
+                game_mode: r.spawn.game_mode,
+            });
         }
         C::SetCenterChunk(c) => ctx.emit(Event::CenterChunk { x: c.x, z: c.z }),
         C::StartConfiguration(_) => {
@@ -586,12 +770,19 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         }
         C::AddResourcePack(play::CAddResourcePack(pack)) => {
             for result in resource_pack_answers(ctx, &pack) {
-                ctx.send(&play::SResourcePackResponse(config::ResourcePackResponse { uuid: pack.uuid, result }))?;
+                ctx.send(&play::SResourcePackResponse(config::ResourcePackResponse {
+                    uuid: pack.uuid,
+                    result,
+                }))?;
             }
         }
-        C::GameEvent(e) if e.event == play::GameEvent::CHANGE_GAME_MODE => ctx.emit(Event::GameMode(e.value as u8)),
+        C::GameEvent(e) if e.event == play::GameEvent::CHANGE_GAME_MODE => {
+            ctx.emit(Event::GameMode(e.value as u8))
+        }
         C::PlayerAbilities(a) => ctx.emit(Event::Abilities(a)),
-        C::UpdateAttributes(a) if a.entity_id == ctx.entity_id => ctx.emit(Event::Attributes(a.attributes)),
+        C::UpdateAttributes(a) if a.entity_id == ctx.entity_id => {
+            ctx.emit(Event::Attributes(a.attributes))
+        }
         C::SetEntityMotion(m) if m.entity_id == ctx.entity_id => {
             ctx.emit(Event::Velocity(m.velocity.map(|v| v as f64 / 8000.0)));
         }
@@ -600,9 +791,9 @@ fn handle_play(ctx: &mut Ctx, p: RawPacket) -> Result<Option<String>, ClientErro
         C::SetHeldItem(play::CSetHeldItem(slot)) => ctx.emit(Event::HeldSlot(slot)),
         C::SpawnEntity(s) => ctx.emit(Event::EntitySpawned(s)),
         C::RemoveEntities(play::RemoveEntities(ids)) => ctx.emit(Event::EntitiesRemoved(ids)),
-        C::MoveEntityPos(play::MoveEntityPos(m)) | C::MoveEntityPosRot(play::MoveEntityPosRot(m)) | C::MoveEntityRot(play::MoveEntityRot(m)) => {
-            ctx.emit(Event::EntityMoved(m))
-        }
+        C::MoveEntityPos(play::MoveEntityPos(m))
+        | C::MoveEntityPosRot(play::MoveEntityPosRot(m))
+        | C::MoveEntityRot(play::MoveEntityRot(m)) => ctx.emit(Event::EntityMoved(m)),
         C::TeleportEntity(t) => ctx.emit(Event::EntityTeleported(t)),
         C::RotateHead(h) => ctx.emit(Event::EntityHeadTurned(h)),
         C::GameEvent(_)

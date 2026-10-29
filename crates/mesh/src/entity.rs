@@ -45,63 +45,223 @@ pub enum Anim {
 
 /// Entity type (registry name) -> model layer, texture (under `textures/`), render scale.
 const TABLE: &[(&str, &str, &str, f32)] = &[
-    ("player", "minecraft:player#main", "entity/player/wide/steve", 0.9375),
+    (
+        "player",
+        "minecraft:player#main",
+        "entity/player/wide/steve",
+        0.9375,
+    ),
     // Not a registry name: players with a slim default skin.
-    ("player_slim", "minecraft:player_slim#main", "entity/player/slim/alex", 0.9375),
-    ("zombie", "minecraft:zombie#main", "entity/zombie/zombie", 1.0),
+    (
+        "player_slim",
+        "minecraft:player_slim#main",
+        "entity/player/slim/alex",
+        0.9375,
+    ),
+    (
+        "zombie",
+        "minecraft:zombie#main",
+        "entity/zombie/zombie",
+        1.0,
+    ),
     ("husk", "minecraft:husk#main", "entity/zombie/husk", 1.0625),
-    ("drowned", "minecraft:drowned#main", "entity/zombie/drowned", 1.0),
-    ("zombie_villager", "minecraft:zombie_villager#main", "entity/zombie_villager/zombie_villager", 1.0),
-    ("skeleton", "minecraft:skeleton#main", "entity/skeleton/skeleton", 1.0),
-    ("stray", "minecraft:stray#main", "entity/skeleton/stray", 1.0),
-    ("wither_skeleton", "minecraft:wither_skeleton#main", "entity/skeleton/wither_skeleton", 1.2),
-    ("creeper", "minecraft:creeper#main", "entity/creeper/creeper", 1.0),
-    ("spider", "minecraft:spider#main", "entity/spider/spider", 1.0),
-    ("cave_spider", "minecraft:cave_spider#main", "entity/spider/cave_spider", 0.7),
-    ("enderman", "minecraft:enderman#main", "entity/enderman/enderman", 1.0),
+    (
+        "drowned",
+        "minecraft:drowned#main",
+        "entity/zombie/drowned",
+        1.0,
+    ),
+    (
+        "zombie_villager",
+        "minecraft:zombie_villager#main",
+        "entity/zombie_villager/zombie_villager",
+        1.0,
+    ),
+    (
+        "skeleton",
+        "minecraft:skeleton#main",
+        "entity/skeleton/skeleton",
+        1.0,
+    ),
+    (
+        "stray",
+        "minecraft:stray#main",
+        "entity/skeleton/stray",
+        1.0,
+    ),
+    (
+        "wither_skeleton",
+        "minecraft:wither_skeleton#main",
+        "entity/skeleton/wither_skeleton",
+        1.2,
+    ),
+    (
+        "creeper",
+        "minecraft:creeper#main",
+        "entity/creeper/creeper",
+        1.0,
+    ),
+    (
+        "spider",
+        "minecraft:spider#main",
+        "entity/spider/spider",
+        1.0,
+    ),
+    (
+        "cave_spider",
+        "minecraft:cave_spider#main",
+        "entity/spider/cave_spider",
+        0.7,
+    ),
+    (
+        "enderman",
+        "minecraft:enderman#main",
+        "entity/enderman/enderman",
+        1.0,
+    ),
     ("witch", "minecraft:witch#main", "entity/witch", 0.9375),
     ("slime", "minecraft:slime#main", "entity/slime/slime", 1.0),
-    ("magma_cube", "minecraft:magma_cube#main", "entity/slime/magmacube", 1.0),
+    (
+        "magma_cube",
+        "minecraft:magma_cube#main",
+        "entity/slime/magmacube",
+        1.0,
+    ),
     ("cow", "minecraft:cow#main", "entity/cow/cow", 1.0),
-    ("mooshroom", "minecraft:mooshroom#main", "entity/cow/red_mooshroom", 1.0),
+    (
+        "mooshroom",
+        "minecraft:mooshroom#main",
+        "entity/cow/red_mooshroom",
+        1.0,
+    ),
     ("pig", "minecraft:pig#main", "entity/pig/pig", 1.0),
     ("sheep", "minecraft:sheep#main", "entity/sheep/sheep", 1.0),
     ("chicken", "minecraft:chicken#main", "entity/chicken", 1.0),
-    ("rabbit", "minecraft:rabbit#main", "entity/rabbit/brown", 1.0),
+    (
+        "rabbit",
+        "minecraft:rabbit#main",
+        "entity/rabbit/brown",
+        1.0,
+    ),
     ("wolf", "minecraft:wolf#main", "entity/wolf/wolf", 1.0),
     ("cat", "minecraft:cat#main", "entity/cat/tabby", 0.8),
     ("ocelot", "minecraft:ocelot#main", "entity/cat/ocelot", 1.0),
     ("fox", "minecraft:fox#main", "entity/fox/fox", 1.0),
-    ("horse", "minecraft:horse#main", "entity/horse/horse_brown", 1.1),
-    ("donkey", "minecraft:donkey#main", "entity/horse/donkey", 0.87),
+    (
+        "horse",
+        "minecraft:horse#main",
+        "entity/horse/horse_brown",
+        1.1,
+    ),
+    (
+        "donkey",
+        "minecraft:donkey#main",
+        "entity/horse/donkey",
+        0.87,
+    ),
     ("mule", "minecraft:mule#main", "entity/horse/mule", 0.92),
     ("llama", "minecraft:llama#main", "entity/llama/creamy", 1.0),
     ("goat", "minecraft:goat#main", "entity/goat/goat", 1.0),
-    ("villager", "minecraft:villager#main", "entity/villager/villager", 0.9375),
-    ("wandering_trader", "minecraft:wandering_trader#main", "entity/wandering_trader", 0.9375),
-    ("iron_golem", "minecraft:iron_golem#main", "entity/iron_golem/iron_golem", 1.0),
+    (
+        "villager",
+        "minecraft:villager#main",
+        "entity/villager/villager",
+        0.9375,
+    ),
+    (
+        "wandering_trader",
+        "minecraft:wandering_trader#main",
+        "entity/wandering_trader",
+        0.9375,
+    ),
+    (
+        "iron_golem",
+        "minecraft:iron_golem#main",
+        "entity/iron_golem/iron_golem",
+        1.0,
+    ),
     ("squid", "minecraft:squid#main", "entity/squid/squid", 1.0),
-    ("glow_squid", "minecraft:glow_squid#main", "entity/squid/glow_squid", 1.0),
+    (
+        "glow_squid",
+        "minecraft:glow_squid#main",
+        "entity/squid/glow_squid",
+        1.0,
+    ),
     ("bat", "minecraft:bat#main", "entity/bat", 0.35),
     ("bee", "minecraft:bee#main", "entity/bee/bee", 1.0),
-    ("axolotl", "minecraft:axolotl#main", "entity/axolotl/axolotl_lucy", 1.0),
-    ("frog", "minecraft:frog#main", "entity/frog/temperate_frog", 1.0),
-    ("turtle", "minecraft:turtle#main", "entity/turtle/big_sea_turtle", 1.0),
+    (
+        "axolotl",
+        "minecraft:axolotl#main",
+        "entity/axolotl/axolotl_lucy",
+        1.0,
+    ),
+    (
+        "frog",
+        "minecraft:frog#main",
+        "entity/frog/temperate_frog",
+        1.0,
+    ),
+    (
+        "turtle",
+        "minecraft:turtle#main",
+        "entity/turtle/big_sea_turtle",
+        1.0,
+    ),
     ("dolphin", "minecraft:dolphin#main", "entity/dolphin", 1.0),
     ("cod", "minecraft:cod#main", "entity/fish/cod", 1.0),
     ("salmon", "minecraft:salmon#main", "entity/fish/salmon", 1.0),
-    ("polar_bear", "minecraft:polar_bear#main", "entity/bear/polarbear", 1.2),
+    (
+        "polar_bear",
+        "minecraft:polar_bear#main",
+        "entity/bear/polarbear",
+        1.2,
+    ),
     ("panda", "minecraft:panda#main", "entity/panda/panda", 1.0),
-    ("piglin", "minecraft:piglin#main", "entity/piglin/piglin", 1.0),
-    ("zombified_piglin", "minecraft:zombified_piglin#main", "entity/piglin/zombified_piglin", 1.0),
-    ("pillager", "minecraft:pillager#main", "entity/illager/pillager", 0.9375),
-    ("vindicator", "minecraft:vindicator#main", "entity/illager/vindicator", 0.9375),
-    ("evoker", "minecraft:evoker#main", "entity/illager/evoker", 0.9375),
+    (
+        "piglin",
+        "minecraft:piglin#main",
+        "entity/piglin/piglin",
+        1.0,
+    ),
+    (
+        "zombified_piglin",
+        "minecraft:zombified_piglin#main",
+        "entity/piglin/zombified_piglin",
+        1.0,
+    ),
+    (
+        "pillager",
+        "minecraft:pillager#main",
+        "entity/illager/pillager",
+        0.9375,
+    ),
+    (
+        "vindicator",
+        "minecraft:vindicator#main",
+        "entity/illager/vindicator",
+        0.9375,
+    ),
+    (
+        "evoker",
+        "minecraft:evoker#main",
+        "entity/illager/evoker",
+        0.9375,
+    ),
     ("blaze", "minecraft:blaze#main", "entity/blaze", 1.0),
     ("ghast", "minecraft:ghast#main", "entity/ghast/ghast", 4.5),
     ("phantom", "minecraft:phantom#main", "entity/phantom", 1.0),
-    ("guardian", "minecraft:guardian#main", "entity/guardian", 1.0),
-    ("armor_stand", "minecraft:armor_stand#main", "entity/armorstand/wood", 1.0),
+    (
+        "guardian",
+        "minecraft:guardian#main",
+        "entity/guardian",
+        1.0,
+    ),
+    (
+        "armor_stand",
+        "minecraft:armor_stand#main",
+        "entity/armorstand/wood",
+        1.0,
+    ),
 ];
 
 pub struct EntityModel {
@@ -114,9 +274,11 @@ pub struct EntityModel {
 fn anim_of(kind: &str) -> Anim {
     match kind {
         "zombie" | "husk" | "drowned" | "zombie_villager" => Anim::Zombie,
-        "player" | "player_slim" | "skeleton" | "stray" | "wither_skeleton" | "piglin" | "zombified_piglin" | "pillager" | "vindicator" | "evoker" | "witch"
-        | "villager" | "wandering_trader" | "enderman" | "armor_stand" => Anim::Humanoid,
-        "cow" | "mooshroom" | "pig" | "sheep" | "creeper" | "polar_bear" | "panda" | "goat" | "llama" | "turtle" => Anim::Quadruped,
+        "player" | "player_slim" | "skeleton" | "stray" | "wither_skeleton" | "piglin"
+        | "zombified_piglin" | "pillager" | "vindicator" | "evoker" | "witch" | "villager"
+        | "wandering_trader" | "enderman" | "armor_stand" => Anim::Humanoid,
+        "cow" | "mooshroom" | "pig" | "sheep" | "creeper" | "polar_bear" | "panda" | "goat"
+        | "llama" | "turtle" => Anim::Quadruped,
         "chicken" => Anim::Biped,
         "spider" | "cave_spider" => Anim::Spider,
         _ => Anim::Head,
@@ -130,7 +292,9 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn take<const N: usize>(&mut self) -> [u8; N] {
-        let v: [u8; N] = self.b[self.i..self.i + N].try_into().expect("entity_models.bin truncated");
+        let v: [u8; N] = self.b[self.i..self.i + N]
+            .try_into()
+            .expect("entity_models.bin truncated");
         self.i += N;
         v
     }
@@ -149,9 +313,19 @@ impl Reader<'_> {
     fn part(&mut self) -> Part {
         let name = self.str();
         let pose = std::array::from_fn(|_| self.f32());
-        let polys = (0..self.u16()).map(|_| Poly { v: std::array::from_fn(|_| std::array::from_fn(|_| self.f32())), normal: std::array::from_fn(|_| self.f32()) }).collect();
+        let polys = (0..self.u16())
+            .map(|_| Poly {
+                v: std::array::from_fn(|_| std::array::from_fn(|_| self.f32())),
+                normal: std::array::from_fn(|_| self.f32()),
+            })
+            .collect();
         let children = (0..self.u16()).map(|_| self.part()).collect();
-        Part { name, pose, polys, children }
+        Part {
+            name,
+            pose,
+            polys,
+            children,
+        }
     }
 }
 
@@ -162,7 +336,12 @@ fn layers() -> &'static [Layer] {
         assert_eq!(&r.take::<4>(), b"MCEM", "entity_models.bin magic");
         assert_eq!(u32::from_be_bytes(r.take()), 1, "entity_models.bin version");
         let n = u32::from_be_bytes(r.take());
-        (0..n).map(|_| Layer { name: r.str(), root: r.part() }).collect()
+        (0..n)
+            .map(|_| Layer {
+                name: r.str(),
+                root: r.part(),
+            })
+            .collect()
     })
 }
 
@@ -170,13 +349,20 @@ fn layers() -> &'static [Layer] {
 pub fn model(kind: &str) -> Option<EntityModel> {
     let &(_, layer, texture, scale) = TABLE.iter().find(|t| t.0 == kind)?;
     let layer = layers().iter().find(|l| l.name == layer)?;
-    Some(EntityModel { layer, texture, scale, anim: anim_of(kind) })
+    Some(EntityModel {
+        layer,
+        texture,
+        scale,
+        anim: anim_of(kind),
+    })
 }
 
 /// `DefaultPlayerSkin.get`: the skin texture and model (slim or wide) for a UUID, as offline-mode
 /// servers leave players without a skin.
 pub fn default_skin(uuid: u128) -> (String, &'static str) {
-    const NAMES: [&str; 9] = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"];
+    const NAMES: [&str; 9] = [
+        "alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri",
+    ];
     // java.util.UUID.hashCode.
     let hilo = (uuid >> 64) as u64 ^ uuid as u64;
     let hash = ((hilo >> 32) as i32) ^ (hilo as i32);
@@ -230,26 +416,51 @@ fn mul(a: &M4, b: &M4) -> M4 {
 }
 
 fn translate(x: f32, y: f32, z: f32) -> M4 {
-    [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [1.0, 0.0, 0.0, x],
+        [0.0, 1.0, 0.0, y],
+        [0.0, 0.0, 1.0, z],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 fn scale(x: f32, y: f32, z: f32) -> M4 {
-    [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [x, 0.0, 0.0, 0.0],
+        [0.0, y, 0.0, 0.0],
+        [0.0, 0.0, z, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 fn rot_x(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
-    [[1.0, 0.0, 0.0, 0.0], [0.0, c, -s, 0.0], [0.0, s, c, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, c, -s, 0.0],
+        [0.0, s, c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 fn rot_y(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
-    [[c, 0.0, s, 0.0], [0.0, 1.0, 0.0, 0.0], [-s, 0.0, c, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [c, 0.0, s, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-s, 0.0, c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 fn rot_z(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
-    [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    [
+        [c, -s, 0.0, 0.0],
+        [s, c, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
 }
 
 fn apply(m: &M4, p: [f32; 3], w: f32) -> [f32; 3] {
@@ -275,8 +486,12 @@ fn animate(anim: Anim, name: &str, p: &Pose) -> Option<[f32; 3]> {
             let z = side * ((p.age * 0.09).cos() * 0.05 + 0.05);
             Some([x, -side * 0.1, z])
         }
-        (Anim::Humanoid | Anim::Zombie | Anim::Biped, "right_leg") => Some([swing(0.0, 1.4), 0.0, 0.0]),
-        (Anim::Humanoid | Anim::Zombie | Anim::Biped, "left_leg") => Some([swing(PI, 1.4), 0.0, 0.0]),
+        (Anim::Humanoid | Anim::Zombie | Anim::Biped, "right_leg") => {
+            Some([swing(0.0, 1.4), 0.0, 0.0])
+        }
+        (Anim::Humanoid | Anim::Zombie | Anim::Biped, "left_leg") => {
+            Some([swing(PI, 1.4), 0.0, 0.0])
+        }
         (Anim::Spider, leg) if leg.ends_with("_leg") => spider_leg(leg, ls, la),
         (Anim::Quadruped, "right_hind_leg" | "left_front_leg") => Some([swing(0.0, 1.4), 0.0, 0.0]),
         (Anim::Quadruped, "left_hind_leg" | "right_front_leg") => Some([swing(PI, 1.4), 0.0, 0.0]),
@@ -288,7 +503,10 @@ fn animate(anim: Anim, name: &str, p: &Pose) -> Option<[f32; 3]> {
 fn spider_leg(name: &str, ls: f32, la: f32) -> Option<[f32; 3]> {
     let q = PI / 4.0;
     // (base yRot, base zRot, phase of the yaw swing, phase of the lift) for the right legs.
-    let (y, z, swing_phase, lift_phase) = match name.trim_start_matches("right_").trim_start_matches("left_") {
+    let (y, z, swing_phase, lift_phase) = match name
+        .trim_start_matches("right_")
+        .trim_start_matches("left_")
+    {
         "hind_leg" => (q, -q, 0.0, 0.0),
         "middle_hind_leg" => (PI / 8.0, -0.581_194_64, PI, PI),
         "middle_front_leg" => (-PI / 8.0, -0.581_194_64, PI / 2.0, PI / 2.0),
@@ -297,7 +515,11 @@ fn spider_leg(name: &str, ls: f32, la: f32) -> Option<[f32; 3]> {
     };
     let swing = -((ls * 0.6662 * 2.0 + swing_phase).cos() * 0.4) * la;
     let lift = ((ls * 0.6662 + lift_phase).sin() * 0.4).abs() * la;
-    let s = if name.starts_with("right_") { 1.0 } else { -1.0 };
+    let s = if name.starts_with("right_") {
+        1.0
+    } else {
+        -1.0
+    };
     Some([0.0, s * (y + swing), s * (z + lift)])
 }
 
@@ -334,7 +556,11 @@ fn part(p: &Part, anim: Anim, pose: &Pose, parent: &M4, out: &mut Vec<EntityVert
         let c = (k * 255.0).round().clamp(0.0, 255.0) as u8;
         let v: [EntityVertex; 4] = std::array::from_fn(|i| {
             let q = poly.v[i];
-            EntityVertex { pos: apply(&m, [q[0] / 16.0, q[1] / 16.0, q[2] / 16.0], 1.0), uv: [q[3], q[4]], color: [c, c, c, 255] }
+            EntityVertex {
+                pos: apply(&m, [q[0] / 16.0, q[1] / 16.0, q[2] / 16.0], 1.0),
+                uv: [q[3], q[4]],
+                color: [c, c, c, 255],
+            }
         });
         out.extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
     }
@@ -350,9 +576,15 @@ mod tests {
     #[test]
     fn default_skins_follow_uuid_hash() {
         // UUID.hashCode of 0 is 0: the first skin, slim Alex.
-        assert_eq!(default_skin(0), ("entity/player/slim/alex".to_owned(), "player_slim"));
+        assert_eq!(
+            default_skin(0),
+            ("entity/player/slim/alex".to_owned(), "player_slim")
+        );
         // hashCode 9 -> wide Alex.
-        assert_eq!(default_skin(9), ("entity/player/wide/alex".to_owned(), "player"));
+        assert_eq!(
+            default_skin(9),
+            ("entity/player/wide/alex".to_owned(), "player")
+        );
     }
 
     #[test]
@@ -366,7 +598,14 @@ mod tests {
     fn a_standing_zombie_is_about_two_blocks_tall() {
         let m = model("zombie").unwrap();
         let mut v = Vec::new();
-        emit(&m, &Pose { light: 1.0, ..Default::default() }, &mut v);
+        emit(
+            &m,
+            &Pose {
+                light: 1.0,
+                ..Default::default()
+            },
+            &mut v,
+        );
         let lo = v.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
         let hi = v.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
         // Feet at the entity position; the head (with hat) tops out just under 2 blocks.
@@ -375,9 +614,19 @@ mod tests {
         // Facing south (yaw 0): the face is on the +z side of the head.
         let m = model("pig").unwrap();
         let mut v = Vec::new();
-        emit(&m, &Pose { light: 1.0, ..Default::default() }, &mut v);
+        emit(
+            &m,
+            &Pose {
+                light: 1.0,
+                ..Default::default()
+            },
+            &mut v,
+        );
         let z_max = v.iter().map(|v| v.pos[2]).fold(f32::MIN, f32::max);
         let z_min = v.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
-        assert!(z_max > -z_min, "the pig's snout points south (+z): {z_min}..{z_max}");
+        assert!(
+            z_max > -z_min,
+            "the pig's snout points south (+z): {z_min}..{z_max}"
+        );
     }
 }

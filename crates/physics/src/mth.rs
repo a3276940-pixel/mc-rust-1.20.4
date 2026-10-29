@@ -4,7 +4,11 @@ use std::sync::OnceLock;
 
 fn sin_table() -> &'static [f32] {
     static T: OnceLock<Vec<f32>> = OnceLock::new();
-    T.get_or_init(|| (0..65536).map(|i| (i as f64 * std::f64::consts::PI * 2.0 / 65536.0).sin() as f32).collect())
+    T.get_or_init(|| {
+        (0..65536)
+            .map(|i| (i as f64 * std::f64::consts::PI * 2.0 / 65536.0).sin() as f32)
+            .collect()
+    })
 }
 
 /// Table-based sine (`Mth.sin`), not `f32::sin`: vanilla movement uses the 65,536-entry table.

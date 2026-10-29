@@ -123,7 +123,10 @@ fn len(r: &mut Reader, what: &'static str) -> Result<usize> {
     }
     // Every element is at least one byte; reject lengths that can't fit in what's left.
     if n as usize > r.remaining() {
-        return Err(ProtoError::BadNbt(format!("{what} length {n} exceeds remaining {}", r.remaining())));
+        return Err(ProtoError::BadNbt(format!(
+            "{what} length {n} exceeds remaining {}",
+            r.remaining()
+        )));
     }
     Ok(n as usize)
 }
@@ -262,7 +265,9 @@ pub fn decode_mutf8(b: &[u8]) -> Result<String> {
         } else if c & 0xF0 == 0xE0 {
             let c2 = *b.get(i + 1).ok_or_else(bad)?;
             let c3 = *b.get(i + 2).ok_or_else(bad)?;
-            units.push((((c & 0x0F) as u16) << 12) | (((c2 & 0x3F) as u16) << 6) | (c3 & 0x3F) as u16);
+            units.push(
+                (((c & 0x0F) as u16) << 12) | (((c2 & 0x3F) as u16) << 6) | (c3 & 0x3F) as u16,
+            );
             i += 3;
         } else {
             return Err(bad());
@@ -307,7 +312,10 @@ mod tests {
             ("str".into(), Nbt::String("nul\0 é 😀".into())),
             ("empty".into(), Nbt::List(0, vec![])),
             ("list".into(), Nbt::List(3, vec![Nbt::Int(1), Nbt::Int(2)])),
-            ("nested".into(), Nbt::Compound(vec![("x".into(), Nbt::String("y".into()))])),
+            (
+                "nested".into(),
+                Nbt::Compound(vec![("x".into(), Nbt::String("y".into()))]),
+            ),
             ("ints".into(), Nbt::IntArray(vec![1, 2, 3])),
             ("longs".into(), Nbt::LongArray(vec![-1, 0, 1])),
         ])
@@ -328,7 +336,10 @@ mod tests {
         // Java: "\0".getBytes in DataOutput.writeUTF -> C0 80; U+1F600 -> surrogate pair, 6 bytes.
         assert_eq!(encode_mutf8("\0"), vec![0xC0, 0x80]);
         assert_eq!(encode_mutf8("😀"), vec![0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]);
-        assert_eq!(decode_mutf8(&[0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]).unwrap(), "😀");
+        assert_eq!(
+            decode_mutf8(&[0xED, 0xA0, 0xBD, 0xED, 0xB8, 0x80]).unwrap(),
+            "😀"
+        );
     }
 
     #[test]
@@ -343,6 +354,9 @@ mod tests {
     fn string_root_text_component() {
         // 1.20.3+ text components may be a bare string tag.
         let buf = [8u8, 0, 2, b'h', b'i'];
-        assert_eq!(read_network(&mut Reader::new(&buf)).unwrap(), Some(Nbt::String("hi".into())));
+        assert_eq!(
+            read_network(&mut Reader::new(&buf)).unwrap(),
+            Some(Nbt::String("hi".into()))
+        );
     }
 }

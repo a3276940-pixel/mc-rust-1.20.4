@@ -15,8 +15,19 @@ use mc_world::{BlockState, World};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
     /// Player Action (status 0 start, 1 abort, 2 finish digging).
-    Dig { status: i32, pos: [i32; 3], face: Face, sequence: i32 },
-    UseItemOn { pos: [i32; 3], face: Face, cursor: [f32; 3], inside: bool, sequence: i32 },
+    Dig {
+        status: i32,
+        pos: [i32; 3],
+        face: Face,
+        sequence: i32,
+    },
+    UseItemOn {
+        pos: [i32; 3],
+        face: Face,
+        cursor: [f32; 3],
+        inside: bool,
+        sequence: i32,
+    },
     Swing,
 }
 
@@ -65,7 +76,13 @@ impl Interaction {
     }
 
     /// One client tick of `Minecraft.handleKeybinds` for attacking and using.
-    pub fn tick(&mut self, b: Buttons, game_mode: u8, player: &Player, world: &mut World) -> Vec<Request> {
+    pub fn tick(
+        &mut self,
+        b: Buttons,
+        game_mode: u8,
+        player: &Player,
+        world: &mut World,
+    ) -> Vec<Request> {
         let mut out = Vec::new();
         if self.right_click_delay > 0 {
             self.right_click_delay -= 1;
@@ -73,8 +90,13 @@ impl Interaction {
         if self.miss_time > 0 {
             self.miss_time -= 1;
         }
-        let eye = [player.pos[0], player.pos[1] + player.eye_height() as f64, player.pos[2]];
-        self.target = mc_physics::clip::pick(world, eye, player.pitch, player.yaw, reach(game_mode));
+        let eye = [
+            player.pos[0],
+            player.pos[1] + player.eye_height() as f64,
+            player.pos[2],
+        ];
+        self.target =
+            mc_physics::clip::pick(world, eye, player.pitch, player.yaw, reach(game_mode));
         if self.auto_dig.is_some() && self.target.map(|t| t.pos) != self.auto_dig {
             self.auto_dig = None;
         }
@@ -82,7 +104,10 @@ impl Interaction {
         for _ in 0..b.attack_clicks {
             broke |= self.start_attack(game_mode, player, world, &mut out);
             if b.tap {
-                self.auto_dig = self.target.map(|t| t.pos).filter(|p| !world.block(p[0], p[1], p[2]).is_air());
+                self.auto_dig = self
+                    .target
+                    .map(|t| t.pos)
+                    .filter(|p| !world.block(p[0], p[1], p[2]).is_air());
             }
         }
         for _ in 0..b.use_clicks {
@@ -101,7 +126,13 @@ impl Interaction {
         self.sequence
     }
 
-    fn start_attack(&mut self, game_mode: u8, player: &Player, world: &mut World, out: &mut Vec<Request>) -> bool {
+    fn start_attack(
+        &mut self,
+        game_mode: u8,
+        player: &Player,
+        world: &mut World,
+        out: &mut Vec<Request>,
+    ) -> bool {
         if self.miss_time > 0 || game_mode == SPECTATOR {
             return false;
         }
@@ -121,18 +152,36 @@ impl Interaction {
         broke
     }
 
-    fn start_destroy(&mut self, pos: [i32; 3], face: Face, game_mode: u8, player: &Player, world: &mut World, out: &mut Vec<Request>) {
+    fn start_destroy(
+        &mut self,
+        pos: [i32; 3],
+        face: Face,
+        game_mode: u8,
+        player: &Player,
+        world: &mut World,
+        out: &mut Vec<Request>,
+    ) {
         if game_mode == ADVENTURE || game_mode == SPECTATOR {
             return;
         }
         if game_mode == CREATIVE {
             let sequence = self.next_sequence();
             predict_destroy(world, pos);
-            out.push(Request::Dig { status: 0, pos, face, sequence });
+            out.push(Request::Dig {
+                status: 0,
+                pos,
+                face,
+                sequence,
+            });
             self.destroy_delay = 5;
         } else if self.destroying != Some(pos) {
             if let Some(old) = self.destroying {
-                out.push(Request::Dig { status: 1, pos: old, face, sequence: 0 });
+                out.push(Request::Dig {
+                    status: 1,
+                    pos: old,
+                    face,
+                    sequence: 0,
+                });
             }
             let sequence = self.next_sequence();
             let state = world.block(pos[0], pos[1], pos[2]);
@@ -142,12 +191,25 @@ impl Interaction {
                 self.destroying = Some(pos);
                 self.progress = 0.0;
             }
-            out.push(Request::Dig { status: 0, pos, face, sequence });
+            out.push(Request::Dig {
+                status: 0,
+                pos,
+                face,
+                sequence,
+            });
         }
     }
 
     /// `MultiPlayerGameMode.continueDestroyBlock`; true when the arm should swing.
-    fn continue_destroy(&mut self, pos: [i32; 3], face: Face, game_mode: u8, player: &Player, world: &mut World, out: &mut Vec<Request>) -> bool {
+    fn continue_destroy(
+        &mut self,
+        pos: [i32; 3],
+        face: Face,
+        game_mode: u8,
+        player: &Player,
+        world: &mut World,
+        out: &mut Vec<Request>,
+    ) -> bool {
         if self.destroy_delay > 0 {
             self.destroy_delay -= 1;
             return true;
@@ -156,7 +218,12 @@ impl Interaction {
             self.destroy_delay = 5;
             let sequence = self.next_sequence();
             predict_destroy(world, pos);
-            out.push(Request::Dig { status: 0, pos, face, sequence });
+            out.push(Request::Dig {
+                status: 0,
+                pos,
+                face,
+                sequence,
+            });
             return true;
         }
         if self.destroying == Some(pos) {
@@ -170,7 +237,12 @@ impl Interaction {
                 self.destroying = None;
                 let sequence = self.next_sequence();
                 predict_destroy(world, pos);
-                out.push(Request::Dig { status: 2, pos, face, sequence });
+                out.push(Request::Dig {
+                    status: 2,
+                    pos,
+                    face,
+                    sequence,
+                });
                 self.progress = 0.0;
                 self.destroy_delay = 5;
             }
@@ -180,7 +252,14 @@ impl Interaction {
         true
     }
 
-    fn continue_attack(&mut self, held: bool, game_mode: u8, player: &Player, world: &mut World, out: &mut Vec<Request>) {
+    fn continue_attack(
+        &mut self,
+        held: bool,
+        game_mode: u8,
+        player: &Player,
+        world: &mut World,
+        out: &mut Vec<Request>,
+    ) {
         if !held {
             self.miss_time = 0;
         }
@@ -188,7 +267,11 @@ impl Interaction {
             return;
         }
         match self.target {
-            Some(hit) if held && game_mode != SPECTATOR && !world.block(hit.pos[0], hit.pos[1], hit.pos[2]).is_air() => {
+            Some(hit)
+                if held
+                    && game_mode != SPECTATOR
+                    && !world.block(hit.pos[0], hit.pos[1], hit.pos[2]).is_air() =>
+            {
                 if self.continue_destroy(hit.pos, hit.face, game_mode, player, world, out) {
                     out.push(Request::Swing);
                 }
@@ -199,7 +282,12 @@ impl Interaction {
             _ => {
                 // stopDestroyBlock
                 if let Some(pos) = self.destroying.take() {
-                    out.push(Request::Dig { status: 1, pos, face: Face::Down, sequence: 0 });
+                    out.push(Request::Dig {
+                        status: 1,
+                        pos,
+                        face: Face::Down,
+                        sequence: 0,
+                    });
                     self.progress = 0.0;
                 }
             }
@@ -212,16 +300,26 @@ impl Interaction {
         }
         self.right_click_delay = 4;
         if let Some(hit) = self.target {
-            let cursor: [f32; 3] = std::array::from_fn(|a| (hit.location[a] - hit.pos[a] as f64) as f32);
+            let cursor: [f32; 3] =
+                std::array::from_fn(|a| (hit.location[a] - hit.pos[a] as f64) as f32);
             let sequence = self.next_sequence();
-            out.push(Request::UseItemOn { pos: hit.pos, face: hit.face, cursor, inside: hit.inside, sequence });
+            out.push(Request::UseItemOn {
+                pos: hit.pos,
+                face: hit.face,
+                cursor,
+                inside: hit.inside,
+                sequence,
+            });
             out.push(Request::Swing);
         }
     }
 
     /// Forget digging state (respawn, dimension change).
     pub fn reset(&mut self) {
-        *self = Interaction { sequence: self.sequence, ..Default::default() };
+        *self = Interaction {
+            sequence: self.sequence,
+            ..Default::default()
+        };
     }
 }
 
@@ -238,7 +336,11 @@ pub fn dig_speed(state: BlockState, player: &Player) -> f32 {
     if !player.on_ground {
         speed /= 5.0;
     }
-    let divisor = if state.has_flag(mc_world::physics::flags::REQUIRES_TOOL) { 100.0 } else { 30.0 };
+    let divisor = if state.has_flag(mc_world::physics::flags::REQUIRES_TOOL) {
+        100.0
+    } else {
+        30.0
+    };
     speed / hardness / divisor
 }
 
@@ -247,8 +349,16 @@ fn predict_destroy(world: &mut World, pos: [i32; 3]) {
     let state = world.block(pos[0], pos[1], pos[2]);
     let replacement = match state.fluid() {
         Some(f) => {
-            let name = if f.kind == FluidKind::Water { "water" } else { "lava" };
-            let level = if f.source { 0 } else { 8 - f.amount as i32 + if f.falling { 8 } else { 0 } };
+            let name = if f.kind == FluidKind::Water {
+                "water"
+            } else {
+                "lava"
+            };
+            let level = if f.source {
+                0
+            } else {
+                8 - f.amount as i32 + if f.falling { 8 } else { 0 }
+            };
             BlockState::from_name(name, &[("level", &level.to_string())]).unwrap_or(BlockState::AIR)
         }
         None => BlockState::AIR,

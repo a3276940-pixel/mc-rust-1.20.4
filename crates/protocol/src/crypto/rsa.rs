@@ -142,7 +142,10 @@ impl RsaPublicKey {
         let bad = |m: &'static str| ProtoError::Crypto(m);
         let mut top = Der::new(der);
         let mut spki = Der::new(top.expect(0x30).map_err(|_| bad("SPKI not a SEQUENCE"))?);
-        let mut alg = Der::new(spki.expect(0x30).map_err(|_| bad("missing AlgorithmIdentifier"))?);
+        let mut alg = Der::new(
+            spki.expect(0x30)
+                .map_err(|_| bad("missing AlgorithmIdentifier"))?,
+        );
         const RSA_OID: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01];
         if alg.expect(0x06).map_err(|_| bad("missing OID"))? != RSA_OID {
             return Err(bad("key is not rsaEncryption"));
@@ -152,7 +155,10 @@ impl RsaPublicKey {
             return Err(bad("BIT STRING has unused bits"));
         }
         let mut seq = Der::new(&bits[1..]);
-        let mut key = Der::new(seq.expect(0x30).map_err(|_| bad("RSAPublicKey not a SEQUENCE"))?);
+        let mut key = Der::new(
+            seq.expect(0x30)
+                .map_err(|_| bad("RSAPublicKey not a SEQUENCE"))?,
+        );
         let n = BigUint::from_be_bytes(key.expect(0x02).map_err(|_| bad("missing modulus"))?);
         let e = BigUint::from_be_bytes(key.expect(0x02).map_err(|_| bad("missing exponent"))?);
         if n.bits() < 512 || n.bits() > 4096 {
@@ -208,7 +214,12 @@ pub fn spki_der(n: &[u8], e: &[u8]) -> Vec<u8> {
         if len < 0x80 {
             out.push(len as u8);
         } else {
-            let lb: Vec<u8> = len.to_be_bytes().iter().copied().skip_while(|&b| b == 0).collect();
+            let lb: Vec<u8> = len
+                .to_be_bytes()
+                .iter()
+                .copied()
+                .skip_while(|&b| b == 0)
+                .collect();
             out.push(0x80 | lb.len() as u8);
             out.extend(lb);
         }
@@ -227,7 +238,17 @@ pub fn spki_der(n: &[u8], e: &[u8]) -> Vec<u8> {
     let key = tlv(0x30, &[int(n), int(e)].concat());
     let mut bits = vec![0u8];
     bits.extend(key);
-    let alg = tlv(0x30, &[tlv(0x06, &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]), vec![0x05, 0x00]].concat());
+    let alg = tlv(
+        0x30,
+        &[
+            tlv(
+                0x06,
+                &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01],
+            ),
+            vec![0x05, 0x00],
+        ]
+        .concat(),
+    );
     tlv(0x30, &[alg, tlv(0x03, &bits)].concat())
 }
 
@@ -253,7 +274,9 @@ impl<'a> Der<'a> {
             if nb == 0 || nb > 4 || rest.len() < nb {
                 return Err(());
             }
-            let len = rest[..nb].iter().fold(0usize, |a, &b| (a << 8) | b as usize);
+            let len = rest[..nb]
+                .iter()
+                .fold(0usize, |a, &b| (a << 8) | b as usize);
             rest = &rest[nb..];
             len
         };
@@ -282,11 +305,17 @@ mod tests {
     fn bytes_round_trip() {
         let v: Vec<u8> = (1..=37).collect();
         assert_eq!(BigUint::from_be_bytes(&v).to_be_bytes(37), v);
-        assert_eq!(BigUint::from_be_bytes(&[0, 0, 5]).to_be_bytes(2), vec![0, 5]);
+        assert_eq!(
+            BigUint::from_be_bytes(&[0, 0, 5]).to_be_bytes(2),
+            vec![0, 5]
+        );
     }
 
     fn unhex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     /// Vector produced by `openssl pkeyutl -encrypt -pkeyopt rsa_padding_mode:none` with a fresh
@@ -310,13 +339,17 @@ mod tests {
         m.extend([b'x'; 109]);
         m.push(0);
         m.extend(b"sixteen-byte-key");
-        let c = BigUint::from_be_bytes(&m).modpow(&key.e, &key.n).to_be_bytes(128);
+        let c = BigUint::from_be_bytes(&m)
+            .modpow(&key.e, &key.n)
+            .to_be_bytes(128);
         assert_eq!(c, expected);
     }
 
     #[test]
     fn pkcs1_padding_shape() {
-        let n: Vec<u8> = std::iter::once(0xC3).chain((0..127).map(|i| i as u8 | 1)).collect();
+        let n: Vec<u8> = std::iter::once(0xC3)
+            .chain((0..127).map(|i| i as u8 | 1))
+            .collect();
         let key = RsaPublicKey::from_spki_der(&spki_der(&n, &[1, 0, 1])).unwrap();
         let a = key.encrypt_pkcs1v15(b"0123456789abcdef").unwrap();
         let b = key.encrypt_pkcs1v15(b"0123456789abcdef").unwrap();
@@ -327,7 +360,9 @@ mod tests {
 
     #[test]
     fn spki_round_trip() {
-        let n: Vec<u8> = std::iter::once(0xC3).chain((0..127).map(|i| i as u8 | 1)).collect();
+        let n: Vec<u8> = std::iter::once(0xC3)
+            .chain((0..127).map(|i| i as u8 | 1))
+            .collect();
         let der = spki_der(&n, &[1, 0, 1]);
         let k = RsaPublicKey::from_spki_der(&der).unwrap();
         assert_eq!(k.n.to_be_bytes(128), n);

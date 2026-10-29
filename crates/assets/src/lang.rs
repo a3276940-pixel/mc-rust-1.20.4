@@ -13,7 +13,10 @@ impl Lang {
         let Json::Object(entries) = Json::parse(json).map_err(|e| e.to_string())? else {
             return Err("language file is not an object".into());
         };
-        let strings = entries.into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned()))).collect();
+        let strings = entries
+            .into_iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
+            .collect();
         Ok(Lang { strings })
     }
 
@@ -31,7 +34,10 @@ impl Lang {
 
     /// Translate a key; unknown keys come back unchanged, like vanilla.
     pub fn get(&self, key: &str) -> String {
-        self.strings.get(key).cloned().unwrap_or_else(|| key.to_owned())
+        self.strings
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.to_owned())
     }
 
     pub fn format(&self, key: &str, args: &[&str]) -> String {
@@ -60,7 +66,10 @@ pub fn format_java(pattern: &str, args: &[&str]) -> String {
             }
             // %N$s
             let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-            if digits > 0 && b.get(i + 1 + digits) == Some(&b'$') && b.get(i + 2 + digits) == Some(&b's') {
+            if digits > 0
+                && b.get(i + 1 + digits) == Some(&b'$')
+                && b.get(i + 2 + digits) == Some(&b's')
+            {
                 let n: usize = pattern[i + 1..i + 1 + digits].parse().unwrap_or(0);
                 out.push_str(args.get(n.wrapping_sub(1)).copied().unwrap_or(""));
                 i += 3 + digits;
@@ -80,8 +89,14 @@ mod tests {
 
     #[test]
     fn formats() {
-        assert_eq!(format_java("%s joined the game", &["Steve"]), "Steve joined the game");
-        assert_eq!(format_java("%2$s then %1$s, 100%%", &["a", "b"]), "b then a, 100%");
+        assert_eq!(
+            format_java("%s joined the game", &["Steve"]),
+            "Steve joined the game"
+        );
+        assert_eq!(
+            format_java("%2$s then %1$s, 100%%", &["a", "b"]),
+            "b then a, 100%"
+        );
         assert_eq!(format_java("Привет, %s", &["мир"]), "Привет, мир");
         let l = Lang::parse(r#"{"menu.multiplayer":"Multiplayer","x":"%s/%s"}"#).unwrap();
         assert_eq!(l.get("menu.multiplayer"), "Multiplayer");

@@ -7,7 +7,10 @@ pub enum ProtoError {
     /// Ran out of bytes while decoding.
     Eof,
     VarIntTooLong,
-    StringTooLong { len: usize, max: usize },
+    StringTooLong {
+        len: usize,
+        max: usize,
+    },
     InvalidUtf8,
     Negative(&'static str),
     TooLarge(&'static str, usize),
@@ -24,7 +27,9 @@ impl fmt::Display for ProtoError {
         match self {
             ProtoError::Eof => write!(f, "unexpected end of packet"),
             ProtoError::VarIntTooLong => write!(f, "VarInt too long"),
-            ProtoError::StringTooLong { len, max } => write!(f, "string of {len} bytes exceeds max {max}"),
+            ProtoError::StringTooLong { len, max } => {
+                write!(f, "string of {len} bytes exceeds max {max}")
+            }
             ProtoError::InvalidUtf8 => write!(f, "invalid UTF-8"),
             ProtoError::Negative(what) => write!(f, "negative {what}"),
             ProtoError::TooLarge(what, n) => write!(f, "{what} too large ({n})"),
@@ -51,11 +56,17 @@ pub struct BlockPos {
 
 impl BlockPos {
     pub fn pack(self) -> i64 {
-        ((self.x as i64 & 0x3FF_FFFF) << 38) | ((self.z as i64 & 0x3FF_FFFF) << 12) | (self.y as i64 & 0xFFF)
+        ((self.x as i64 & 0x3FF_FFFF) << 38)
+            | ((self.z as i64 & 0x3FF_FFFF) << 12)
+            | (self.y as i64 & 0xFFF)
     }
 
     pub fn unpack(v: i64) -> Self {
-        BlockPos { x: (v >> 38) as i32, y: ((v << 52) >> 52) as i32, z: ((v << 26) >> 38) as i32 }
+        BlockPos {
+            x: (v >> 38) as i32,
+            y: ((v << 52) >> 52) as i32,
+            z: ((v << 26) >> 38) as i32,
+        }
     }
 }
 
@@ -178,11 +189,17 @@ impl<'a> Reader<'a> {
         }
         let n = n as usize;
         if n > max_bytes {
-            return Err(ProtoError::StringTooLong { len: n, max: max_bytes });
+            return Err(ProtoError::StringTooLong {
+                len: n,
+                max: max_bytes,
+            });
         }
         let s = std::str::from_utf8(self.bytes(n)?).map_err(|_| ProtoError::InvalidUtf8)?;
         if s.encode_utf16().count() > max_chars {
-            return Err(ProtoError::StringTooLong { len: n, max: max_chars });
+            return Err(ProtoError::StringTooLong {
+                len: n,
+                max: max_chars,
+            });
         }
         Ok(s.to_owned())
     }
@@ -212,7 +229,10 @@ impl<'a> Reader<'a> {
 
     pub fn expect_end(&self, packet: &str) -> Result<()> {
         if self.remaining() != 0 {
-            return Err(ProtoError::Malformed(format!("{packet}: {} trailing bytes", self.remaining())));
+            return Err(ProtoError::Malformed(format!(
+                "{packet}: {} trailing bytes",
+                self.remaining()
+            )));
         }
         Ok(())
     }
@@ -334,7 +354,14 @@ pub fn varint_len(v: i32) -> usize {
 /// Format a UUID in the dashed form.
 pub fn uuid_to_string(u: u128) -> String {
     let h = format!("{u:032x}");
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 pub fn parse_uuid(s: &str) -> Option<u128> {
@@ -371,7 +398,10 @@ mod tests {
             assert_eq!(varint_len(*v), bytes.len());
             assert_eq!(Reader::new(bytes).varint().unwrap(), *v, "decode {v}");
         }
-        assert_eq!(Reader::new(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01]).varint(), Err(ProtoError::VarIntTooLong));
+        assert_eq!(
+            Reader::new(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x01]).varint(),
+            Err(ProtoError::VarIntTooLong)
+        );
         assert_eq!(Reader::new(&[0x80]).varint(), Err(ProtoError::Eof));
     }
 
@@ -380,8 +410,14 @@ mod tests {
         let cases: &[(i64, &[u8])] = &[
             (0, &[0x00]),
             (2147483647, &[0xff, 0xff, 0xff, 0xff, 0x07]),
-            (9223372036854775807, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]),
-            (-1, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]),
+            (
+                9223372036854775807,
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+            ),
+            (
+                -1,
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01],
+            ),
         ];
         for (v, bytes) in cases {
             let mut w = Writer::new();
@@ -395,16 +431,32 @@ mod tests {
     fn position_round_trip() {
         for p in [
             BlockPos { x: 0, y: 0, z: 0 },
-            BlockPos { x: -1, y: -64, z: -1 },
-            BlockPos { x: 33554431, y: 2047, z: -33554432 },
-            BlockPos { x: 18357644, y: 831, z: -20882616 },
+            BlockPos {
+                x: -1,
+                y: -64,
+                z: -1,
+            },
+            BlockPos {
+                x: 33554431,
+                y: 2047,
+                z: -33554432,
+            },
+            BlockPos {
+                x: 18357644,
+                y: 831,
+                z: -20882616,
+            },
         ] {
             assert_eq!(BlockPos::unpack(p.pack()), p);
         }
         // Example from the protocol docs.
         assert_eq!(
             BlockPos::unpack(0x4607_632C_15B4_833F),
-            BlockPos { x: 18357644, y: 831, z: -20882616 }
+            BlockPos {
+                x: 18357644,
+                y: 831,
+                z: -20882616
+            }
         );
     }
 
@@ -413,7 +465,10 @@ mod tests {
         let mut w = Writer::new();
         w.string("héllo");
         assert_eq!(Reader::new(&w.buf).string(5).unwrap(), "héllo");
-        assert!(matches!(Reader::new(&w.buf).string(4), Err(ProtoError::StringTooLong { .. })));
+        assert!(matches!(
+            Reader::new(&w.buf).string(4),
+            Err(ProtoError::StringTooLong { .. })
+        ));
     }
 
     #[test]

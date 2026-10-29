@@ -63,16 +63,25 @@ impl Conn {
             match TcpStream::connect_timeout(&addr, timeout) {
                 Ok(stream) => {
                     stream.set_nodelay(true)?;
-                    return Ok(Conn { stream, reader: FrameReader::new(), writer: FrameWriter::new() });
+                    return Ok(Conn {
+                        stream,
+                        reader: FrameReader::new(),
+                        writer: FrameWriter::new(),
+                    });
                 }
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "host resolved to no addresses")).into())
+        Err(last_err
+            .unwrap_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "host resolved to no addresses")
+            })
+            .into())
     }
 
     pub fn send<P: Packet>(&mut self, p: &P) -> Result<()> {
-        self.writer.write_packet(&mut self.stream, P::ID, &p.to_body())?;
+        self.writer
+            .write_packet(&mut self.stream, P::ID, &p.to_body())?;
         Ok(())
     }
 
@@ -110,7 +119,11 @@ pub fn query_status(host: &str, port: u16, timeout: Duration) -> Result<ServerSt
     let p = c.recv()?;
     let json = match status::Clientbound::decode(p.id, &p.body)? {
         status::Clientbound::StatusResponse(r) => r.json,
-        other => return Err(ClientError::Unexpected(format!("expected status response, got {other:?}"))),
+        other => {
+            return Err(ClientError::Unexpected(format!(
+                "expected status response, got {other:?}"
+            )))
+        }
     };
     let sent = Instant::now();
     c.send(&status::PingRequest(0x5EED))?;
@@ -121,13 +134,26 @@ pub fn query_status(host: &str, port: u16, timeout: Duration) -> Result<ServerSt
         other => return Err(ClientError::Unexpected(format!("bad pong: {other:?}"))),
     }
     let v = Json::parse(&json)?;
-    let num = |a: &str, b: &str| v.get(a).and_then(|x| x.get(b)).and_then(Json::as_f64).unwrap_or(-1.0);
+    let num = |a: &str, b: &str| {
+        v.get(a)
+            .and_then(|x| x.get(b))
+            .and_then(Json::as_f64)
+            .unwrap_or(-1.0)
+    };
     Ok(ServerStatus {
-        version_name: v.get("version").and_then(|x| x.get("name")).and_then(Json::as_str).unwrap_or("?").to_owned(),
+        version_name: v
+            .get("version")
+            .and_then(|x| x.get("name"))
+            .and_then(Json::as_str)
+            .unwrap_or("?")
+            .to_owned(),
         protocol: num("version", "protocol") as i32,
         online: num("players", "online") as i64,
         max: num("players", "max") as i64,
-        motd: v.get("description").map(text::json_to_plain).unwrap_or_default(),
+        motd: v
+            .get("description")
+            .map(text::json_to_plain)
+            .unwrap_or_default(),
         json,
         ping,
     })
@@ -152,12 +178,25 @@ pub fn login(
     translator: Option<&crate::session::Translator>,
 ) -> Result<LoginResult> {
     c.handshake(host, port, handshake::NEXT_LOGIN)?;
-    c.send(&login::LoginStart { name: account.name().to_owned(), uuid: account.uuid() })?;
-    let mut result = LoginResult { uuid: 0, username: String::new(), compression: None, encrypted: false };
+    c.send(&login::LoginStart {
+        name: account.name().to_owned(),
+        uuid: account.uuid(),
+    })?;
+    let mut result = LoginResult {
+        uuid: 0,
+        username: String::new(),
+        compression: None,
+        encrypted: false,
+    };
     loop {
         let p = c.recv()?;
         match login::Clientbound::decode(p.id, &p.body)? {
-            login::Clientbound::Disconnect(d) => return Err(ClientError::Kicked(text::json_str_to_plain_with(&d.reason, translator.map(|t| t.as_fn())))),
+            login::Clientbound::Disconnect(d) => {
+                return Err(ClientError::Kicked(text::json_str_to_plain_with(
+                    &d.reason,
+                    translator.map(|t| t.as_fn()),
+                )))
+            }
             login::Clientbound::SetCompression(login::SetCompression(t)) => {
                 platform.log(Level::Debug, &format!("compression threshold {t}"));
                 c.reader.set_compression(t);
@@ -187,11 +226,20 @@ pub fn login(
                 c.reader.enable_encryption(&secret);
                 c.writer.enable_encryption(&secret);
                 result.encrypted = true;
-                platform.log(Level::Debug, &format!("encryption enabled ({}-bit RSA)", key.n.bits()));
+                platform.log(
+                    Level::Debug,
+                    &format!("encryption enabled ({}-bit RSA)", key.n.bits()),
+                );
             }
             login::Clientbound::PluginRequest(req) => {
-                platform.log(Level::Debug, &format!("login plugin request on {} (declined)", req.channel));
-                c.send(&login::LoginPluginResponse { message_id: req.message_id, data: None })?;
+                platform.log(
+                    Level::Debug,
+                    &format!("login plugin request on {} (declined)", req.channel),
+                );
+                c.send(&login::LoginPluginResponse {
+                    message_id: req.message_id,
+                    data: None,
+                })?;
             }
             login::Clientbound::LoginSuccess(s) => {
                 result.uuid = s.uuid;
@@ -200,7 +248,10 @@ pub fn login(
                 return Ok(result);
             }
             login::Clientbound::Unknown { id, len } => {
-                platform.log(Level::Warn, &format!("unknown login packet 0x{id:02X} ({len} bytes)"));
+                platform.log(
+                    Level::Warn,
+                    &format!("unknown login packet 0x{id:02X} ({len} bytes)"),
+                );
             }
         }
     }

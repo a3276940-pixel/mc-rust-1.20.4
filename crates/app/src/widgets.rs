@@ -16,7 +16,14 @@ pub struct Button {
 
 impl Button {
     pub fn new(x: f32, y: f32, w: f32, label: impl Into<String>) -> Button {
-        Button { x, y, w, h: 20.0, label: label.into(), active: true }
+        Button {
+            x,
+            y,
+            w,
+            h: 20.0,
+            label: label.into(),
+            active: true,
+        }
     }
 
     pub fn active(mut self, a: bool) -> Button {
@@ -48,7 +55,13 @@ impl Button {
         while g.width(&label) > self.w - 4.0 && !label.is_empty() {
             label.pop();
         }
-        g.text_centered(d, &label, self.x + self.w / 2.0, self.y + (self.h - 8.0) / 2.0, color);
+        g.text_centered(
+            d,
+            &label,
+            self.x + self.w / 2.0,
+            self.y + (self.h - 8.0) / 2.0,
+            color,
+        );
     }
 }
 
@@ -63,7 +76,12 @@ pub struct TextField {
 
 impl TextField {
     pub fn new(value: &str, max_len: usize) -> TextField {
-        TextField { value: value.to_owned(), cursor: value.chars().count(), focused: false, max_len }
+        TextField {
+            value: value.to_owned(),
+            cursor: value.chars().count(),
+            focused: false,
+            max_len,
+        }
     }
 
     pub fn focused(mut self) -> TextField {
@@ -83,7 +101,10 @@ impl TextField {
     }
 
     fn byte_index(&self, chars: usize) -> usize {
-        self.value.char_indices().nth(chars).map_or(self.value.len(), |(i, _)| i)
+        self.value
+            .char_indices()
+            .nth(chars)
+            .map_or(self.value.len(), |(i, _)| i)
     }
 
     pub fn key(&mut self, k: Key) {
@@ -109,7 +130,11 @@ impl TextField {
     /// `x, y, w, h` is the box. Vanilla draws text at x+4 in color E0E0E0.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, g: &Gfx, d: &mut DrawList, x: f32, y: f32, w: f32, h: f32, time_ms: u64) {
-        let sprite = if self.focused { "gui/sprites/widget/text_field_highlighted" } else { "gui/sprites/widget/text_field" };
+        let sprite = if self.focused {
+            "gui/sprites/widget/text_field_highlighted"
+        } else {
+            "gui/sprites/widget/text_field"
+        };
         g.blit(d, sprite, x, y, w, h);
         let tx = x + 4.0;
         let ty = y + (h - 8.0) / 2.0;

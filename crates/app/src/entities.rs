@@ -101,19 +101,25 @@ impl Entities {
     }
 
     pub fn moved(&mut self, m: &play::MoveEntity) {
-        let Some(e) = self.map.get_mut(&m.id) else { return };
+        let Some(e) = self.map.get_mut(&m.id) else {
+            return;
+        };
         if let Some(d) = m.delta {
             // VecDeltaCodec: deltas in 1/4096 block from the last known server position.
             for (s, d) in e.server.iter_mut().zip(d) {
                 *s += d as f64 / 4096.0;
             }
         }
-        let rot = m.rotation.map_or(e.target_rot, |r| [angle(r[0]), angle(r[1])]);
+        let rot = m
+            .rotation
+            .map_or(e.target_rot, |r| [angle(r[0]), angle(r[1])]);
         e.lerp_to(e.server, rot);
     }
 
     pub fn teleported(&mut self, t: &play::TeleportEntity) {
-        let Some(e) = self.map.get_mut(&t.id) else { return };
+        let Some(e) = self.map.get_mut(&t.id) else {
+            return;
+        };
         e.server = t.pos;
         e.lerp_to(t.pos, [angle(t.yaw), angle(t.pitch)]);
     }
@@ -133,10 +139,18 @@ impl Entities {
     }
 
     /// Triangles for every drawable entity near the camera, grouped by texture path.
-    pub fn draw(&self, world: &World, camera: [f64; 3], partial: f32, max_dist: f64, mut out: impl FnMut(&str, &[EntityVertex])) {
+    pub fn draw(
+        &self,
+        world: &World,
+        camera: [f64; 3],
+        partial: f32,
+        max_dist: f64,
+        mut out: impl FnMut(&str, &[EntityVertex]),
+    ) {
         let mut verts = Vec::new();
         for e in self.map.values() {
-            let p: [f64; 3] = std::array::from_fn(|a| e.old_pos[a] + (e.pos[a] - e.old_pos[a]) * partial as f64);
+            let p: [f64; 3] =
+                std::array::from_fn(|a| e.old_pos[a] + (e.pos[a] - e.old_pos[a]) * partial as f64);
             let rel = [p[0] - camera[0], p[1] - camera[1], p[2] - camera[2]];
             if rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] > max_dist * max_dist {
                 continue;
@@ -210,7 +224,11 @@ impl Entity {
         if moved > 0.002_500_000_2 {
             let dir = (dz.atan2(dx) as f32).to_degrees() - 90.0;
             let diff = (wrap(self.yaw) - dir).abs();
-            target = if 95.0 < diff && diff < 265.0 { dir - 180.0 } else { dir };
+            target = if 95.0 < diff && diff < 265.0 {
+                dir - 180.0
+            } else {
+                dir
+            };
         }
         self.body += wrap(target - self.body) * 0.3;
         let rel = wrap(self.yaw - self.body);
@@ -227,7 +245,14 @@ impl Entity {
 
 /// Lightmap brightness at a position (the brighter of sky and block light, like the world).
 fn light_at(world: &World, p: [f64; 3]) -> f32 {
-    let (x, y, z) = (p[0].floor() as i32, (p[1] + 0.5).floor() as i32, p[2].floor() as i32);
-    let level = world.chunk(x >> 4, z >> 4).map_or(15, |c| c.sky_light((x & 15) as usize, y, (z & 15) as usize).max(c.block_light((x & 15) as usize, y, (z & 15) as usize)));
+    let (x, y, z) = (
+        p[0].floor() as i32,
+        (p[1] + 0.5).floor() as i32,
+        p[2].floor() as i32,
+    );
+    let level = world.chunk(x >> 4, z >> 4).map_or(15, |c| {
+        c.sky_light((x & 15) as usize, y, (z & 15) as usize)
+            .max(c.block_light((x & 15) as usize, y, (z & 15) as usize))
+    });
     mc_mesh::mesher::brightness(level)
 }

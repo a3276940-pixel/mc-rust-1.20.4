@@ -69,14 +69,26 @@ mod tests {
     #[test]
     fn minecraft_digest_vectors() {
         // Well-known vectors for the session-server hash format.
-        assert_eq!(sha1_java("Notch"), "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48");
-        assert_eq!(sha1_java("jeb_"), "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1");
-        assert_eq!(sha1_java("simon"), "88e16a1019277b15d58faf0541e11910eb756f6");
+        assert_eq!(
+            sha1_java("Notch"),
+            "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48"
+        );
+        assert_eq!(
+            sha1_java("jeb_"),
+            "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1"
+        );
+        assert_eq!(
+            sha1_java("simon"),
+            "88e16a1019277b15d58faf0541e11910eb756f6"
+        );
     }
 
     #[test]
     fn offline_uuid_matches_vanilla() {
         // UUIDUtil.createOfflinePlayerUUID("Notch").
-        assert_eq!(crate::codec::uuid_to_string(offline_uuid("Notch")), "b50ad385-829d-3141-a216-7e7d7539ba7f");
+        assert_eq!(
+            crate::codec::uuid_to_string(offline_uuid("Notch")),
+            "b50ad385-829d-3141-a216-7e7d7539ba7f"
+        );
     }
 }

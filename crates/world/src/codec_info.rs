@@ -71,14 +71,23 @@ fn climate(el: Option<&Nbt>) -> BiomeClimate {
     c
 }
 
-fn entries<'a>(codec: &'a Nbt, registry: &str) -> impl Iterator<Item = (&'a str, i64, Option<&'a Nbt>)> {
+fn entries<'a>(
+    codec: &'a Nbt,
+    registry: &str,
+) -> impl Iterator<Item = (&'a str, i64, Option<&'a Nbt>)> {
     codec
         .get(registry)
         .and_then(|r| r.get("value"))
         .and_then(Nbt::as_list)
         .unwrap_or_default()
         .iter()
-        .filter_map(|e| Some((e.get("name")?.as_str()?, e.get("id")?.as_i64()?, e.get("element"))))
+        .filter_map(|e| {
+            Some((
+                e.get("name")?.as_str()?,
+                e.get("id")?.as_i64()?,
+                e.get("element"),
+            ))
+        })
 }
 
 impl RegistryInfo {
@@ -87,14 +96,16 @@ impl RegistryInfo {
         for (name, _, el) in entries(codec, "minecraft:dimension_type") {
             let get = |k| el.and_then(|e| e.get(k)).and_then(Nbt::as_i64);
             if let (Some(min_y), Some(height)) = (get("min_y"), get("height")) {
-                info.dimension_types.insert(name.to_owned(), (min_y as i32, height as i32));
+                info.dimension_types
+                    .insert(name.to_owned(), (min_y as i32, height as i32));
             }
             if get("ultrawarm") == Some(1) {
                 info.ultra_warm.push(name.to_owned());
             }
         }
-        let mut biomes: Vec<(i64, &str, BiomeClimate)> =
-            entries(codec, "minecraft:worldgen/biome").map(|(n, id, el)| (id, n, climate(el))).collect();
+        let mut biomes: Vec<(i64, &str, BiomeClimate)> = entries(codec, "minecraft:worldgen/biome")
+            .map(|(n, id, el)| (id, n, climate(el)))
+            .collect();
         biomes.sort_by_key(|b| b.0);
         info.biome_climate = biomes.iter().map(|b| b.2).collect();
         info.biomes = biomes.into_iter().map(|(_, n, _)| n.to_owned()).collect();
@@ -119,12 +130,23 @@ impl RegistryInfo {
 
     /// Lay out a player chat message using its chat type, e.g. `chat.type.text` with
     /// [sender, content]. Returns (translation key, ordered arguments).
-    pub fn chat_args(&self, chat_type: i32, sender: &str, content: &str, target: Option<&str>) -> (String, Vec<String>) {
+    pub fn chat_args(
+        &self,
+        chat_type: i32,
+        sender: &str,
+        content: &str,
+        target: Option<&str>,
+    ) -> (String, Vec<String>) {
         let (key, params) = self
             .chat_types
             .get(chat_type.max(0) as usize)
             .cloned()
-            .unwrap_or_else(|| ("chat.type.text".into(), vec!["sender".into(), "content".into()]));
+            .unwrap_or_else(|| {
+                (
+                    "chat.type.text".into(),
+                    vec!["sender".into(), "content".into()],
+                )
+            });
         let args = params
             .iter()
             .map(|p| match p.as_str() {
@@ -140,6 +162,10 @@ impl RegistryInfo {
         let &(min_y, height) = self.dimension_types.get(dimension_type)?;
         let n = self.biomes.len().max(1) as u32;
         let biome_bits = (32 - (n - 1).leading_zeros()).max(1) as u8;
-        Some(WorldShape { min_y, height, biome_bits })
+        Some(WorldShape {
+            min_y,
+            height,
+            biome_bits,
+        })
     }
 }

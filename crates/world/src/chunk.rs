@@ -18,7 +18,11 @@ pub struct WorldShape {
 }
 
 impl WorldShape {
-    pub const OVERWORLD: WorldShape = WorldShape { min_y: -64, height: 384, biome_bits: 6 };
+    pub const OVERWORLD: WorldShape = WorldShape {
+        min_y: -64,
+        height: 384,
+        biome_bits: 6,
+    };
 
     pub fn sections(&self) -> usize {
         (self.height / 16) as usize
@@ -84,31 +88,48 @@ impl LightData {
             (0..n)
                 .map(|_| {
                     let b = r.byte_array(LIGHT_BYTES)?;
-                    let arr: [u8; LIGHT_BYTES] =
-                        b.try_into().map_err(|_| ProtoError::Malformed(format!("light array of {} bytes", b.len())))?;
+                    let arr: [u8; LIGHT_BYTES] = b.try_into().map_err(|_| {
+                        ProtoError::Malformed(format!("light array of {} bytes", b.len()))
+                    })?;
                     Ok(Box::new(arr))
                 })
                 .collect()
         };
         let sky = arrays("sky light arrays")?;
         let block = arrays("block light arrays")?;
-        Ok(LightData { sky_mask, block_mask, empty_sky_mask, empty_block_mask, sky, block })
+        Ok(LightData {
+            sky_mask,
+            block_mask,
+            empty_sky_mask,
+            empty_block_mask,
+            sky,
+            block,
+        })
     }
 
     /// Apply to per-section light vectors of length `n` (sections + 2).
     #[allow(clippy::vec_box)]
     pub fn apply(self, sky: &mut [LightArray], block: &mut [LightArray]) -> Result<()> {
-        fn one(mask: &[u64], empty: &[u64], arrays: Vec<Box<[u8; LIGHT_BYTES]>>, out: &mut [LightArray]) -> Result<()> {
+        fn one(
+            mask: &[u64],
+            empty: &[u64],
+            arrays: Vec<Box<[u8; LIGHT_BYTES]>>,
+            out: &mut [LightArray],
+        ) -> Result<()> {
             let mut it = arrays.into_iter();
             for (i, slot) in out.iter_mut().enumerate() {
                 if bit(mask, i) {
-                    *slot = Some(it.next().ok_or_else(|| ProtoError::Malformed("light mask/array mismatch".into()))?);
+                    *slot = Some(it.next().ok_or_else(|| {
+                        ProtoError::Malformed("light mask/array mismatch".into())
+                    })?);
                 } else if bit(empty, i) {
                     *slot = None;
                 }
             }
             if it.next().is_some() {
-                return Err(ProtoError::Malformed("more light arrays than mask bits".into()));
+                return Err(ProtoError::Malformed(
+                    "more light arrays than mask bits".into(),
+                ));
             }
             Ok(())
         }
@@ -132,7 +153,11 @@ impl Chunk {
             let block_count = sr.i16()?;
             let blocks = PalettedContainer::read(&mut sr, Kind::Blocks, block_bits)?;
             let biomes = PalettedContainer::read(&mut sr, Kind::Biomes, shape.biome_bits)?;
-            sections.push(Section { block_count, blocks, biomes });
+            sections.push(Section {
+                block_count,
+                blocks,
+                biomes,
+            });
         }
         // Vanilla pads the section buffer; anything left must be zeros.
         if sr.rest().iter().any(|&b| b != 0) {
@@ -145,13 +170,28 @@ impl Chunk {
             let y = r.i16()?;
             let kind = r.varint()?;
             let data = nbt::read_network(&mut r)?;
-            block_entities.push(BlockEntity { x: xz >> 4, y, z: xz & 15, kind, data });
+            block_entities.push(BlockEntity {
+                x: xz >> 4,
+                y,
+                z: xz & 15,
+                kind,
+                data,
+            });
         }
         let mut sky_light = vec![None; shape.sections() + 2];
         let mut block_light = vec![None; shape.sections() + 2];
         LightData::read(&mut r)?.apply(&mut sky_light, &mut block_light)?;
         r.expect_end("chunk data")?;
-        Ok(Chunk { x, z, shape, sections, heightmaps, block_entities, sky_light, block_light })
+        Ok(Chunk {
+            x,
+            z,
+            shape,
+            sections,
+            heightmaps,
+            block_entities,
+            sky_light,
+            block_light,
+        })
     }
 
     fn section_index(&self, y: i32) -> Option<usize> {
@@ -189,7 +229,9 @@ impl Chunk {
         match self.section_index(y) {
             Some(s) => {
                 let ly = ((y - self.shape.min_y) as usize & 15) >> 2;
-                self.sections[s].biomes.get(ly << 4 | (z >> 2) << 2 | (x >> 2))
+                self.sections[s]
+                    .biomes
+                    .get(ly << 4 | (z >> 2) << 2 | (x >> 2))
             }
             None => 0,
         }
@@ -222,9 +264,22 @@ impl Chunk {
 
     /// Approximate heap use.
     pub fn heap_bytes(&self) -> usize {
-        let sections: usize = self.sections.iter().map(|s| s.blocks.heap_bytes() + s.biomes.heap_bytes()).sum();
-        let light = self.sky_light.iter().chain(&self.block_light).filter(|l| l.is_some()).count() * LIGHT_BYTES;
-        sections + light + self.sections.capacity() * std::mem::size_of::<Section>() + self.block_entities.len() * 64
+        let sections: usize = self
+            .sections
+            .iter()
+            .map(|s| s.blocks.heap_bytes() + s.biomes.heap_bytes())
+            .sum();
+        let light = self
+            .sky_light
+            .iter()
+            .chain(&self.block_light)
+            .filter(|l| l.is_some())
+            .count()
+            * LIGHT_BYTES;
+        sections
+            + light
+            + self.sections.capacity() * std::mem::size_of::<Section>()
+            + self.block_entities.len() * 64
     }
 }
 

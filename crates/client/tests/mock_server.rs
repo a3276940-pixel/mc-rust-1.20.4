@@ -21,7 +21,10 @@ const N: &str = "c29d709455d16644febf3099195747cd0efcb539f6247019c4ae1ed5707132a
 const D: &str = "b12a7c4b3d58b45e48fea9f225e493e3b42a0f9ce55bc48560cc161bbe11fecd9892f0ccf4dddb07e0eaadc40c1bd1922cd5f263165acbdf6b77d27f64f03701";
 
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 struct ServerConn {
@@ -32,7 +35,9 @@ struct ServerConn {
 
 impl ServerConn {
     fn send<P: Packet>(&mut self, p: &P) {
-        self.w.write_packet(&mut self.s, P::ID, &p.to_body()).unwrap();
+        self.w
+            .write_packet(&mut self.s, P::ID, &p.to_body())
+            .unwrap();
     }
     fn send_raw(&mut self, id: i32, body: &[u8]) {
         self.w.write_packet(&mut self.s, id, body).unwrap();
@@ -78,7 +83,10 @@ struct FakeSessionServer {
 impl HttpClient for FakeSessionServer {
     fn send(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
         self.requests.lock().unwrap().push(req.clone());
-        Ok(HttpResponse { status: 204, body: vec![] })
+        Ok(HttpResponse {
+            status: 204,
+            body: vec![],
+        })
     }
 }
 
@@ -86,7 +94,10 @@ fn registry_codec() -> Nbt {
     Nbt::Compound(vec![(
         "minecraft:dimension_type".into(),
         Nbt::Compound(vec![
-            ("type".into(), Nbt::String("minecraft:dimension_type".into())),
+            (
+                "type".into(),
+                Nbt::String("minecraft:dimension_type".into()),
+            ),
             (
                 "value".into(),
                 Nbt::List(
@@ -94,7 +105,13 @@ fn registry_codec() -> Nbt {
                     vec![Nbt::Compound(vec![
                         ("name".into(), Nbt::String("minecraft:overworld".into())),
                         ("id".into(), Nbt::Int(0)),
-                        ("element".into(), Nbt::Compound(vec![("min_y".into(), Nbt::Int(-64)), ("height".into(), Nbt::Int(384))])),
+                        (
+                            "element".into(),
+                            Nbt::Compound(vec![
+                                ("min_y".into(), Nbt::Int(-64)),
+                                ("height".into(), Nbt::Int(384)),
+                            ]),
+                        ),
                     ])],
                 ),
             ),
@@ -111,7 +128,11 @@ struct ServerOptions {
 fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
     let (s, _) = listener.accept().unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let mut c = ServerConn { s, r: FrameReader::new(), w: FrameWriter::new() };
+    let mut c = ServerConn {
+        s,
+        r: FrameReader::new(),
+        w: FrameWriter::new(),
+    };
 
     let hs = c.expect::<handshake::Handshake>();
     assert_eq!(hs.protocol_version, 765);
@@ -123,9 +144,16 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
     if opts.encrypt {
         let der = spki_der(&unhex(N), &[1, 0, 1]);
         let token = vec![9, 8, 7, 6];
-        c.send(&login::EncryptionRequest { server_id: "".into(), public_key: der.clone(), verify_token: token.clone() });
+        c.send(&login::EncryptionRequest {
+            server_id: "".into(),
+            public_key: der.clone(),
+            verify_token: token.clone(),
+        });
         let resp = c.expect::<login::EncryptionResponse>();
-        let (n, d) = (BigUint::from_be_bytes(&unhex(N)), BigUint::from_be_bytes(&unhex(D)));
+        let (n, d) = (
+            BigUint::from_be_bytes(&unhex(N)),
+            BigUint::from_be_bytes(&unhex(D)),
+        );
         let decrypt = |ct: &[u8]| BigUint::from_be_bytes(ct).modpow(&d, &n).to_be_bytes(64);
         let secret_block = decrypt(&resp.shared_secret);
         let secret: [u8; 16] = unpad_pkcs1v15(&secret_block).unwrap().try_into().unwrap();
@@ -139,10 +167,24 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
         c.r.set_compression(t);
         c.w.set_compression(t);
     }
-    c.send(&login::LoginPluginRequest { message_id: 3, channel: "test:probe".into(), data: vec![1] });
+    c.send(&login::LoginPluginRequest {
+        message_id: 3,
+        channel: "test:probe".into(),
+        data: vec![1],
+    });
     let pr = c.expect::<login::LoginPluginResponse>();
-    assert_eq!(pr, login::LoginPluginResponse { message_id: 3, data: None });
-    c.send(&login::LoginSuccess { uuid: start.uuid, username: start.name.clone(), properties: vec![] });
+    assert_eq!(
+        pr,
+        login::LoginPluginResponse {
+            message_id: 3,
+            data: None
+        }
+    );
+    c.send(&login::LoginSuccess {
+        uuid: start.uuid,
+        username: start.name.clone(),
+        properties: vec![],
+    });
     c.expect::<login::LoginAcknowledged>();
 
     // Configuration
@@ -150,9 +192,15 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
     assert_eq!(info.0.locale, "en_us");
     let brand = c.expect::<config::SPluginMessage>();
     assert_eq!(brand.0.channel, "minecraft:brand");
-    c.send(&config::CPluginMessage(mc_protocol::packets::PluginMessage::brand("mock")));
-    c.send(&config::FeatureFlags { flags: vec!["minecraft:vanilla".into()] });
-    c.send(&config::RegistryData { codec: Some(registry_codec()) });
+    c.send(&config::CPluginMessage(
+        mc_protocol::packets::PluginMessage::brand("mock"),
+    ));
+    c.send(&config::FeatureFlags {
+        flags: vec!["minecraft:vanilla".into()],
+    });
+    c.send(&config::RegistryData {
+        codec: Some(registry_codec()),
+    });
     c.send_raw(0x7E, &[1, 2, 3]); // unknown configuration packet
     c.send(&config::CKeepAlive(77));
     assert_eq!(c.expect::<config::SKeepAlive>(), config::SKeepAlive(77));
@@ -166,7 +214,13 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
         prompt: None,
     }));
     let rp = c.expect::<config::SResourcePackResponse>();
-    assert_eq!(rp.0, config::ResourcePackResponse { uuid: 11, result: config::PACK_DECLINED });
+    assert_eq!(
+        rp.0,
+        config::ResourcePackResponse {
+            uuid: 11,
+            result: config::PACK_DECLINED
+        }
+    );
     c.send(&config::FinishConfiguration);
     c.expect::<config::FinishConfigurationAck>();
 
@@ -193,8 +247,19 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
             portal_cooldown: 0,
         },
     });
-    c.send(&play::SyncPosition { x: 8.5, y: 65.0, z: -3.5, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 5 });
-    assert_eq!(c.expect::<play::ConfirmTeleport>(), play::ConfirmTeleport(5));
+    c.send(&play::SyncPosition {
+        x: 8.5,
+        y: 65.0,
+        z: -3.5,
+        yaw: 0.0,
+        pitch: 0.0,
+        flags: 0,
+        teleport_id: 5,
+    });
+    assert_eq!(
+        c.expect::<play::ConfirmTeleport>(),
+        play::ConfirmTeleport(5)
+    );
     let pr = c.expect::<play::SetPlayerPositionRotation>();
     assert_eq!((pr.x, pr.y, pr.z), (8.5, 65.0, -3.5));
 
@@ -211,13 +276,20 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
 
     c.send_raw(0x70, &[0xAB; 100]); // update_advancements: not decoded, must not crash
     c.send_raw(play::Login::ID - 1, &[]); // update_light (0x28) with a bogus empty body: also unknown
-    c.send(&play::SetHealth { health: 1.0, food: 2, saturation: 0.0 });
+    c.send(&play::SetHealth {
+        health: 1.0,
+        food: 2,
+        saturation: 0.0,
+    });
     c.send_raw(play::SetHealth::ID, &[0, 0]); // malformed known packet: logged, not fatal
     c.send(&play::CKeepAlive(1234));
     assert_eq!(c.expect::<play::SKeepAlive>(), play::SKeepAlive(1234));
     c.send(&play::Ping(9));
     assert_eq!(c.expect::<play::Pong>(), play::Pong(9));
-    c.send(&play::SystemChat { content: Some(Nbt::String("hello from mock".into())), overlay: false });
+    c.send(&play::SystemChat {
+        content: Some(Nbt::String("hello from mock".into())),
+        overlay: false,
+    });
     c.send(&play::UnloadChunk { x: 1, z: -2 });
 
     // Server-initiated reconfiguration and back to play.
@@ -227,14 +299,30 @@ fn run_server(listener: TcpListener, opts: ServerOptions) -> Option<String> {
     c.send(&config::FinishConfiguration);
     c.expect::<config::FinishConfigurationAck>();
     // Like vanilla, the server re-positions the player after reconfiguration.
-    c.send(&play::SyncPosition { x: 8.5, y: 65.0, z: -3.5, yaw: 0.0, pitch: 0.0, flags: 0, teleport_id: 6 });
-    assert_eq!(c.expect::<play::ConfirmTeleport>(), play::ConfirmTeleport(6));
+    c.send(&play::SyncPosition {
+        x: 8.5,
+        y: 65.0,
+        z: -3.5,
+        yaw: 0.0,
+        pitch: 0.0,
+        flags: 0,
+        teleport_id: 6,
+    });
+    assert_eq!(
+        c.expect::<play::ConfirmTeleport>(),
+        play::ConfirmTeleport(6)
+    );
 
     // Idle long enough for at least one periodic position update (every 20 ticks).
     let pos = c.expect::<play::SetPlayerPosition>();
     assert_eq!((pos.x, pos.y, pos.z), (8.5, 65.0, -3.5));
 
-    c.send(&play::Disconnect { reason: Some(Nbt::Compound(vec![("text".into(), Nbt::String("bye".into()))])) });
+    c.send(&play::Disconnect {
+        reason: Some(Nbt::Compound(vec![(
+            "text".into(),
+            Nbt::String("bye".into()),
+        )])),
+    });
     thread::sleep(Duration::from_millis(100));
     expected_hash
 }
@@ -255,26 +343,60 @@ fn collect_events(session: &Session) -> Vec<Event> {
 }
 
 fn check_events(events: &[Event], encrypted: bool, compression: Option<i32>) {
-    let names: Vec<String> = events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
-    let find = |pred: &dyn Fn(&Event) -> bool| events.iter().position(pred).unwrap_or_else(|| panic!("missing event in {names:#?}"));
-    let li = find(&|e| matches!(e, Event::LoggedIn { encrypted: en, compression: co, .. } if *en == encrypted && *co == compression));
-    let reg = find(&|e| matches!(e, Event::Registries { codec } if codec.get("minecraft:dimension_type").is_some()));
+    let names: Vec<String> = events
+        .iter()
+        .map(|e| format!("{e:?}").chars().take(60).collect())
+        .collect();
+    let find = |pred: &dyn Fn(&Event) -> bool| {
+        events
+            .iter()
+            .position(pred)
+            .unwrap_or_else(|| panic!("missing event in {names:#?}"))
+    };
+    let li = find(
+        &|e| matches!(e, Event::LoggedIn { encrypted: en, compression: co, .. } if *en == encrypted && *co == compression),
+    );
+    let reg = find(
+        &|e| matches!(e, Event::Registries { codec } if codec.get("minecraft:dimension_type").is_some()),
+    );
     let joined = find(&|e| matches!(e, Event::Joined { entity_id: 42, .. }));
     let tp = find(&|e| matches!(e, Event::Teleported { pos, .. } if *pos == [8.5, 65.0, -3.5]));
-    let chunk = find(&|e| matches!(e, Event::ChunkLoaded { x: 1, z: -2, body } if body.len() == 20_000 && body[100] == (92 % 13) as u8));
+    let chunk = find(
+        &|e| matches!(e, Event::ChunkLoaded { x: 1, z: -2, body } if body.len() == 20_000 && body[100] == (92 % 13) as u8),
+    );
     let chat = find(&|e| matches!(e, Event::Chat { text, .. } if text == "hello from mock"));
     let unload = find(&|e| matches!(e, Event::ChunkUnloaded { x: 1, z: -2 }));
     let bye = find(&|e| matches!(e, Event::Disconnected { reason } if reason == "bye"));
-    assert!(li < reg && reg < joined && joined < tp && tp < chunk && chunk < chat && chat < unload && unload < bye, "{names:#?}");
+    assert!(
+        li < reg
+            && reg < joined
+            && joined < tp
+            && tp < chunk
+            && chunk < chat
+            && chat < unload
+            && unload < bye,
+        "{names:#?}"
+    );
 }
 
 #[test]
 fn offline_plain() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || run_server(listener, ServerOptions { encrypt: false, compression: None }));
+    let server = thread::spawn(move || {
+        run_server(
+            listener,
+            ServerOptions {
+                encrypt: false,
+                compression: None,
+            },
+        )
+    });
     let platform = Arc::new(TestPlatform::default());
-    let session = Session::start(SessionConfig::new("127.0.0.1", port, Account::offline("Tester")), platform.clone());
+    let session = Session::start(
+        SessionConfig::new("127.0.0.1", port, Account::offline("Tester")),
+        platform.clone(),
+    );
     let events = collect_events(&session);
     assert_eq!(server.join().unwrap(), None);
     check_events(&events, false, None);
@@ -289,23 +411,57 @@ fn offline_plain() {
 fn offline_encrypted_compressed() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || run_server(listener, ServerOptions { encrypt: true, compression: Some(64) }));
+    let server = thread::spawn(move || {
+        run_server(
+            listener,
+            ServerOptions {
+                encrypt: true,
+                compression: Some(64),
+            },
+        )
+    });
     let platform = Arc::new(TestPlatform::default());
-    let session = Session::start(SessionConfig::new("127.0.0.1", port, Account::offline("Tester")), platform.clone());
+    let session = Session::start(
+        SessionConfig::new("127.0.0.1", port, Account::offline("Tester")),
+        platform.clone(),
+    );
     let events = collect_events(&session);
     assert!(server.join().unwrap().is_some());
     check_events(&events, true, Some(64));
-    assert!(platform.lines.lock().unwrap().iter().any(|l| l.contains("online mode")));
+    assert!(platform
+        .lines
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("online mode")));
 }
 
 #[test]
 fn online_join_sends_correct_server_hash() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let server = thread::spawn(move || run_server(listener, ServerOptions { encrypt: true, compression: Some(256) }));
-    let platform = Arc::new(TestPlatform { http: Some(FakeSessionServer::default()), ..Default::default() });
-    let account = Account::Online { name: "Tester".into(), uuid: 0xabcdef, access_token: "tok".into() };
-    let session = Session::start(SessionConfig::new("127.0.0.1", port, account), platform.clone());
+    let server = thread::spawn(move || {
+        run_server(
+            listener,
+            ServerOptions {
+                encrypt: true,
+                compression: Some(256),
+            },
+        )
+    });
+    let platform = Arc::new(TestPlatform {
+        http: Some(FakeSessionServer::default()),
+        ..Default::default()
+    });
+    let account = Account::Online {
+        name: "Tester".into(),
+        uuid: 0xabcdef,
+        access_token: "tok".into(),
+    };
+    let session = Session::start(
+        SessionConfig::new("127.0.0.1", port, account),
+        platform.clone(),
+    );
     let events = collect_events(&session);
     let expected_hash = server.join().unwrap().unwrap();
     check_events(&events, true, Some(256));
@@ -314,8 +470,14 @@ fn online_join_sends_correct_server_hash() {
     assert_eq!(reqs.len(), 1);
     assert_eq!(reqs[0].url, mc_client::auth::SESSION_JOIN_URL);
     let body = Json::parse(std::str::from_utf8(&reqs[0].body).unwrap()).unwrap();
-    assert_eq!(body.get("serverId").unwrap().as_str(), Some(expected_hash.as_str()));
-    assert_eq!(body.get("selectedProfile").unwrap().as_str(), Some(format!("{:032x}", 0xabcdef).as_str()));
+    assert_eq!(
+        body.get("serverId").unwrap().as_str(),
+        Some(expected_hash.as_str())
+    );
+    assert_eq!(
+        body.get("selectedProfile").unwrap().as_str(),
+        Some(format!("{:032x}", 0xabcdef).as_str())
+    );
     assert_eq!(body.get("accessToken").unwrap().as_str(), Some("tok"));
 }
 
@@ -325,8 +487,15 @@ fn status_ping() {
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (s, _) = listener.accept().unwrap();
-        let mut c = ServerConn { s, r: FrameReader::new(), w: FrameWriter::new() };
-        assert_eq!(c.expect::<handshake::Handshake>().next_state, handshake::NEXT_STATUS);
+        let mut c = ServerConn {
+            s,
+            r: FrameReader::new(),
+            w: FrameWriter::new(),
+        };
+        assert_eq!(
+            c.expect::<handshake::Handshake>().next_state,
+            handshake::NEXT_STATUS
+        );
         c.expect::<status::StatusRequest>();
         c.send(&status::StatusResponse {
             json: r#"{"version":{"name":"1.20.4","protocol":765},"players":{"max":5,"online":1},"description":{"text":"Mock ","extra":["MOTD"]}}"#.into(),
@@ -336,7 +505,10 @@ fn status_ping() {
     });
     let st = mc_client::query_status("127.0.0.1", port, Duration::from_secs(5)).unwrap();
     server.join().unwrap();
-    assert_eq!((st.version_name.as_str(), st.protocol, st.online, st.max), ("1.20.4", 765, 1, 5));
+    assert_eq!(
+        (st.version_name.as_str(), st.protocol, st.online, st.max),
+        ("1.20.4", 765, 1, 5)
+    );
     assert_eq!(st.motd, "Mock MOTD");
 }
 
@@ -346,14 +518,26 @@ fn login_disconnect_is_reported() {
     let port = listener.local_addr().unwrap().port();
     let server = thread::spawn(move || {
         let (s, _) = listener.accept().unwrap();
-        let mut c = ServerConn { s, r: FrameReader::new(), w: FrameWriter::new() };
+        let mut c = ServerConn {
+            s,
+            r: FrameReader::new(),
+            w: FrameWriter::new(),
+        };
         c.expect::<handshake::Handshake>();
         c.expect::<login::LoginStart>();
-        c.send(&login::LoginDisconnect { reason: r#"{"text":"You are not white-listed"}"#.into() });
+        c.send(&login::LoginDisconnect {
+            reason: r#"{"text":"You are not white-listed"}"#.into(),
+        });
         thread::sleep(Duration::from_millis(100));
     });
-    let session = Session::start(SessionConfig::new("127.0.0.1", port, Account::offline("Tester")), Arc::new(TestPlatform::default()));
+    let session = Session::start(
+        SessionConfig::new("127.0.0.1", port, Account::offline("Tester")),
+        Arc::new(TestPlatform::default()),
+    );
     let events = collect_events(&session);
     server.join().unwrap();
-    assert!(matches!(events.last(), Some(Event::Disconnected { reason }) if reason.contains("not white-listed")), "{events:?}");
+    assert!(
+        matches!(events.last(), Some(Event::Disconnected { reason }) if reason.contains("not white-listed")),
+        "{events:?}"
+    );
 }

@@ -19,7 +19,10 @@ struct FileLog {
 impl FileLog {
     fn new(docs: &Path) -> FileLog {
         let file = std::fs::File::create(docs.join(LOG_NAME)).ok();
-        FileLog { file: Mutex::new(file), start: std::time::Instant::now() }
+        FileLog {
+            file: Mutex::new(file),
+            start: std::time::Instant::now(),
+        }
     }
 }
 
@@ -32,7 +35,10 @@ impl Platform for FileLog {
         if level > Level::Info {
             return;
         }
-        let line = format!("[{:9.3}] {level:5} {msg}\n", self.start.elapsed().as_secs_f64());
+        let line = format!(
+            "[{:9.3}] {level:5} {msg}\n",
+            self.start.elapsed().as_secs_f64()
+        );
         eprint!("mc-rs {line}");
         let mut f = self.file.lock().unwrap();
         if let Some(file) = f.as_mut() {
@@ -101,9 +107,16 @@ pub unsafe extern "C" fn mcc_app_create(
         if documents_dir.is_null() || metal_layer.is_null() {
             return Err("null argument".into());
         }
-        let docs = PathBuf::from(CStr::from_ptr(documents_dir).to_str().map_err(|_| "documents path is not UTF-8")?);
+        let docs = PathBuf::from(
+            CStr::from_ptr(documents_dir)
+                .to_str()
+                .map_err(|_| "documents path is not UTF-8")?,
+        );
         let platform: Arc<dyn Platform> = Arc::new(FileLog::new(&docs));
-        platform.log(Level::Info, &format!("mc-rs starting; drawable {width}x{height}"));
+        platform.log(
+            Level::Info,
+            &format!("mc-rs starting; drawable {width}x{height}"),
+        );
         let (jar, assets) = find_jar(&docs).inspect_err(|e| platform.log(Level::Error, e))?;
         platform.log(Level::Info, &format!("using jar {}", jar.display()));
         let instance = Gpu::default_instance();
@@ -124,9 +137,21 @@ pub unsafe extern "C" fn mcc_app_create(
         };
         surface.configure(&gpu.device, &config);
         let mut renderer = Renderer::new(gpu, format);
-        let cfg = AppConfig { data_dir: docs, allow_quit: false, touch: true };
+        let cfg = AppConfig {
+            data_dir: docs,
+            allow_quit: false,
+            touch: true,
+        };
         let app = App::new(Arc::new(assets), &mut renderer, platform.clone(), cfg)?;
-        Ok(McApp { surface, config, renderer, app, platform, frames: 0, surface_errors: 0 })
+        Ok(McApp {
+            surface,
+            config,
+            renderer,
+            app,
+            platform,
+            frames: 0,
+            surface_errors: 0,
+        })
     })();
     match result {
         Ok(a) => Box::into_raw(Box::new(a)),
@@ -138,14 +163,20 @@ pub unsafe extern "C" fn mcc_app_create(
 }
 
 #[cfg(any(target_os = "ios", target_os = "macos"))]
-unsafe fn create_layer_surface(instance: &wgpu::Instance, layer: *mut c_void) -> Result<wgpu::Surface<'static>, String> {
+unsafe fn create_layer_surface(
+    instance: &wgpu::Instance,
+    layer: *mut c_void,
+) -> Result<wgpu::Surface<'static>, String> {
     instance
         .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
         .map_err(|e| format!("surface: {e}"))
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "macos")))]
-unsafe fn create_layer_surface(_: &wgpu::Instance, _: *mut c_void) -> Result<wgpu::Surface<'static>, String> {
+unsafe fn create_layer_surface(
+    _: &wgpu::Instance,
+    _: *mut c_void,
+) -> Result<wgpu::Surface<'static>, String> {
     Err("CAMetalLayer surfaces exist only on Apple platforms".into())
 }
 
@@ -159,7 +190,10 @@ pub unsafe extern "C" fn mcc_app_resize(a: *mut McApp, width: u32, height: u32) 
     if (w, h) == (a.config.width, a.config.height) {
         return;
     }
-    a.platform.log(Level::Info, &format!("resize {}x{} -> {w}x{h}", a.config.width, a.config.height));
+    a.platform.log(
+        Level::Info,
+        &format!("resize {}x{} -> {w}x{h}", a.config.width, a.config.height),
+    );
     a.config.width = w;
     a.config.height = h;
     a.surface.configure(&a.renderer.gpu.device, &a.config);
@@ -186,7 +220,13 @@ pub unsafe extern "C" fn mcc_app_frame(a: *mut McApp) {
         Err(e) => {
             a.surface_errors += 1;
             if a.surface_errors <= 10 || a.surface_errors % 600 == 0 {
-                a.platform.log(Level::Warn, &format!("surface error #{} at frame {}: {e:?}", a.surface_errors, a.frames));
+                a.platform.log(
+                    Level::Warn,
+                    &format!(
+                        "surface error #{} at frame {}: {e:?}",
+                        a.surface_errors, a.frames
+                    ),
+                );
             }
             if matches!(e, wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) {
                 a.surface.configure(&a.renderer.gpu.device, &a.config);
@@ -194,7 +234,13 @@ pub unsafe extern "C" fn mcc_app_frame(a: *mut McApp) {
         }
     }
     if a.frames % 600 == 0 {
-        a.platform.log(Level::Info, &format!("heartbeat: {} frames, {} surface errors, {w}x{h}", a.frames, a.surface_errors));
+        a.platform.log(
+            Level::Info,
+            &format!(
+                "heartbeat: {} frames, {} surface errors, {w}x{h}",
+                a.frames, a.surface_errors
+            ),
+        );
     }
 }
 
@@ -242,7 +288,9 @@ pub unsafe extern "C" fn mcc_app_game_key(a: *mut McApp, key: i32, down: bool) {
 /// `a` must come from `mcc_app_create`; `text` must be a C string.
 #[no_mangle]
 pub unsafe extern "C" fn mcc_app_text(a: *mut McApp, text: *const c_char) {
-    let (Some(a), false) = (a.as_mut(), text.is_null()) else { return };
+    let (Some(a), false) = (a.as_mut(), text.is_null()) else {
+        return;
+    };
     if let Ok(s) = CStr::from_ptr(text).to_str() {
         a.app.input(Input::Text(s.to_owned()));
     }

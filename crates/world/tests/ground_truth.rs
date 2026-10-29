@@ -13,7 +13,11 @@ use mc_world::{BlockState, Chunk, WorldShape};
 use std::collections::HashMap;
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/../../testdata/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!(
+        "{}/../../testdata/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 fn disk_chunk(name: &str) -> Nbt {
@@ -23,9 +27,13 @@ fn disk_chunk(name: &str) -> Nbt {
 
 /// Unpack an Anvil long array: entries don't span longs; `bits` per entry.
 fn unpack(data: Option<&Nbt>, len: usize, bits: usize) -> Vec<usize> {
-    let Some(Nbt::LongArray(longs)) = data else { return vec![0; len] };
+    let Some(Nbt::LongArray(longs)) = data else {
+        return vec![0; len];
+    };
     let per = 64 / bits;
-    (0..len).map(|i| ((longs[i / per] as u64 >> ((i % per) * bits)) & ((1 << bits) - 1)) as usize).collect()
+    (0..len)
+        .map(|i| ((longs[i / per] as u64 >> ((i % per) * bits)) & ((1 << bits) - 1)) as usize)
+        .collect()
 }
 
 fn bits_for(palette_len: usize, min: usize) -> usize {
@@ -41,14 +49,26 @@ struct Report {
 }
 
 fn compare(x: i32, z: i32) -> Report {
-    let net = Chunk::parse(&fixture(&format!("vanilla_net_{x}_{z}.bin")), WorldShape::OVERWORLD).unwrap();
+    let net = Chunk::parse(
+        &fixture(&format!("vanilla_net_{x}_{z}.bin")),
+        WorldShape::OVERWORLD,
+    )
+    .unwrap();
     let disk = disk_chunk(&format!("vanilla_disk_{x}_{z}.zlib"));
     assert_eq!((net.x, net.z), (x, z));
     assert_eq!(disk.get("xPos").and_then(Nbt::as_i64), Some(x as i64));
     assert_eq!(disk.get("zPos").and_then(Nbt::as_i64), Some(z as i64));
-    assert_eq!(disk.get("Status").and_then(Nbt::as_str), Some("minecraft:full"));
+    assert_eq!(
+        disk.get("Status").and_then(Nbt::as_str),
+        Some("minecraft:full")
+    );
 
-    let mut r = Report { blocks_checked: 0, block_mismatches: Vec::new(), biome_cells: 0, light_arrays: 0 };
+    let mut r = Report {
+        blocks_checked: 0,
+        block_mismatches: Vec::new(),
+        biome_cells: 0,
+        light_arrays: 0,
+    };
     // Biome ids are registry-order dependent, so require a consistent name <-> id mapping.
     let mut biome_map: HashMap<String, u32> = HashMap::new();
 
@@ -72,7 +92,8 @@ fn compare(x: i32, z: i32) -> Report {
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_str().unwrap()))
                     .collect();
-                BlockState::from_name(name, &props).unwrap_or_else(|| panic!("unknown state {name} {props:?}"))
+                BlockState::from_name(name, &props)
+                    .unwrap_or_else(|| panic!("unknown state {name} {props:?}"))
             })
             .collect();
         let idx = unpack(states.get("data"), 4096, bits_for(palette.len(), 4));
@@ -83,12 +104,19 @@ fn compare(x: i32, z: i32) -> Report {
             let got = net.block(lx, y, lz);
             r.blocks_checked += 1;
             if got != expected {
-                r.block_mismatches.push(format!("{lx},{y},{lz}: net {got} disk {expected}"));
+                r.block_mismatches
+                    .push(format!("{lx},{y},{lz}: net {got} disk {expected}"));
             }
         }
 
         let biomes = sec.get("biomes").unwrap();
-        let bpal: Vec<&str> = biomes.get("palette").and_then(Nbt::as_list).unwrap().iter().map(|b| b.as_str().unwrap()).collect();
+        let bpal: Vec<&str> = biomes
+            .get("palette")
+            .and_then(Nbt::as_list)
+            .unwrap()
+            .iter()
+            .map(|b| b.as_str().unwrap())
+            .collect();
         let bidx = unpack(biomes.get("data"), 64, bits_for(bpal.len(), 1));
         for (i, pi) in bidx.iter().enumerate() {
             let (cx, cz, cy) = (i & 3, (i >> 2) & 3, i >> 4);
@@ -99,10 +127,15 @@ fn compare(x: i32, z: i32) -> Report {
         }
 
         // Light: compare where the save file has an array.
-        for (key, arrays) in [("SkyLight", &net.sky_light), ("BlockLight", &net.block_light)] {
+        for (key, arrays) in [
+            ("SkyLight", &net.sky_light),
+            ("BlockLight", &net.block_light),
+        ] {
             if let Some(Nbt::ByteArray(disk_light)) = sec.get(key) {
                 let slot = (sy + 4 + 1) as usize;
-                let net_light = arrays[slot].as_ref().unwrap_or_else(|| panic!("{key} missing in net section {sy}"));
+                let net_light = arrays[slot]
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} missing in net section {sy}"));
                 let disk_bytes: Vec<u8> = disk_light.iter().map(|b| *b as u8).collect();
                 assert_eq!(&net_light[..], &disk_bytes[..], "{key} section {sy}");
                 r.light_arrays += 1;
@@ -125,14 +158,21 @@ fn chunk_5_minus_2_matches_save_file() {
     let expected = ["2,30,6: net minecraft:small_amethyst_bud[facing=west,waterlogged=false] disk minecraft:medium_amethyst_bud[facing=west,waterlogged=false]"];
     assert_eq!(r.block_mismatches, expected);
     assert_eq!(r.biome_cells, 24 * 64);
-    assert!(r.light_arrays > 10, "only {} light arrays compared", r.light_arrays);
+    assert!(
+        r.light_arrays > 10,
+        "only {} light arrays compared",
+        r.light_arrays
+    );
 }
 
 #[test]
 fn chunk_7_minus_1_matches_save_file() {
     let r = compare(7, -1);
     // A floating clay block was removed (an enderman picking it up is the likely cause).
-    assert_eq!(r.block_mismatches, ["12,105,1: net minecraft:clay disk minecraft:air"]);
+    assert_eq!(
+        r.block_mismatches,
+        ["12,105,1: net minecraft:clay disk minecraft:air"]
+    );
     assert_eq!(r.light_arrays, 8);
 }
 

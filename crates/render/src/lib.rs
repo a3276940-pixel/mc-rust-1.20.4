@@ -9,8 +9,8 @@ mod panorama;
 mod world;
 
 pub use gui::{DrawList, TextureId, Vertex};
-pub use world::{EntityBatch, SectionUpload, WorldFrame, WorldStats};
 pub use panorama::Panorama;
+pub use world::{EntityBatch, SectionUpload, WorldFrame, WorldStats};
 
 use std::future::Future;
 use std::sync::Arc;
@@ -48,7 +48,10 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
 
 impl Gpu {
     /// Create a device. `surface` lets the adapter be chosen for presentation compatibility.
-    pub fn new(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu, String> {
+    pub fn new(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Gpu, String> {
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -59,17 +62,26 @@ impl Gpu {
             &wgpu::DeviceDescriptor {
                 label: Some("mc-rs"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+                required_limits:
+                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
             None,
         ))
         .map_err(|e| format!("request_device: {e}"))?;
-        Ok(Gpu { instance, adapter, device, queue })
+        Ok(Gpu {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
     }
 
     pub fn default_instance() -> wgpu::Instance {
-        wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::PRIMARY, ..Default::default() })
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY,
+            ..Default::default()
+        })
     }
 
     pub fn adapter_name(&self) -> String {
@@ -80,7 +92,11 @@ impl Gpu {
 
 /// Pick a non-sRGB format if the surface offers one (vanilla blends in gamma space).
 pub fn pick_format(caps: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
-    caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0])
+    caps.formats
+        .iter()
+        .copied()
+        .find(|f| !f.is_srgb())
+        .unwrap_or(caps.formats[0])
 }
 
 /// World, panorama and GUI renderer for one output format.
@@ -96,12 +112,24 @@ impl Renderer {
     pub fn new(gpu: Arc<Gpu>, format: wgpu::TextureFormat) -> Renderer {
         let gui = gui::GuiPipeline::new(&gpu.device, format);
         let panorama = panorama::PanoramaPipeline::new(&gpu.device, format);
-        Renderer { gpu, format, gui, panorama, world: None }
+        Renderer {
+            gpu,
+            format,
+            gui,
+            panorama,
+            world: None,
+        }
     }
 
     /// Set up the world pass with the block atlas (RGBA8, `cell_px`-pixel cells).
     pub fn init_world(&mut self, width: u32, height: u32, rgba: &[u8], cell_px: u32) {
-        self.world = Some(world::WorldRenderer::new(&self.gpu.device, &self.gpu.queue, self.format, (width, height, rgba), cell_px));
+        self.world = Some(world::WorldRenderer::new(
+            &self.gpu.device,
+            &self.gpu.queue,
+            self.format,
+            (width, height, rgba),
+            cell_px,
+        ));
     }
 
     pub fn upload_section(&mut self, s: &SectionUpload) {
@@ -140,7 +168,8 @@ impl Renderer {
 
     /// Upload an RGBA8 image; returns a handle for draw lists.
     pub fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) -> TextureId {
-        self.gui.upload(&self.gpu.device, &self.gpu.queue, width, height, rgba)
+        self.gui
+            .upload(&self.gpu.device, &self.gpu.queue, width, height, rgba)
     }
 
     pub fn texture_size(&self, id: TextureId) -> (u32, u32) {
@@ -149,7 +178,8 @@ impl Renderer {
 
     /// Load the six panorama faces (0 front, 1 right, 2 back, 3 left, 4 top, 5 bottom).
     pub fn set_panorama(&mut self, faces: [(u32, u32, &[u8]); 6]) {
-        self.panorama.set_faces(&self.gpu.device, &self.gpu.queue, faces);
+        self.panorama
+            .set_faces(&self.gpu.device, &self.gpu.queue, faces);
     }
 
     pub fn has_panorama(&self) -> bool {
@@ -159,12 +189,20 @@ impl Renderer {
     /// Draw one frame into `target` (physical size `w` x `h`).
     pub fn render(&mut self, list: &DrawList, target: &wgpu::TextureView, w: u32, h: u32) {
         let device = &self.gpu.device;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("frame"),
+        });
         if let Some(p) = &list.panorama {
-            self.panorama.prepare(&self.gpu.queue, p, w as f32 / h.max(1) as f32);
+            self.panorama
+                .prepare(&self.gpu.queue, p, w as f32 / h.max(1) as f32);
         }
         self.gui.prepare(device, &self.gpu.queue, list);
-        let clear = wgpu::Color { r: list.clear[0] as f64, g: list.clear[1] as f64, b: list.clear[2] as f64, a: 1.0 };
+        let clear = wgpu::Color {
+            r: list.clear[0] as f64,
+            g: list.clear[1] as f64,
+            b: list.clear[2] as f64,
+            a: 1.0,
+        };
         let mut gui_load = wgpu::LoadOp::Clear(clear);
         // World pass (needs a depth buffer, so it can't share a pass with the GUI pipelines).
         if let (Some(frame), Some(world)) = (&list.world, &mut self.world) {
@@ -176,11 +214,17 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: world.depth().expect("depth buffer"),
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -195,7 +239,10 @@ impl Renderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: gui_load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: gui_load,
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -214,7 +261,11 @@ impl Renderer {
         let device = &self.gpu.device;
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -233,19 +284,35 @@ impl Renderer {
         });
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
-            wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::ImageCopyTexture {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             wgpu::ImageCopyBuffer {
                 buffer: &buf,
-                layout: wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+                layout: wgpu::ImageDataLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         self.gpu.queue.submit([enc.finish()]);
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |r| r.expect("map readback buffer"));
         self.gpu.device.poll(wgpu::Maintain::Wait);
         let data = slice.get_mapped_range();
-        let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let bgra = matches!(
+            self.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
         let mut out = Vec::with_capacity((w * h * 4) as usize);
         for y in 0..h {
             let r = &data[(y * row) as usize..(y * row + w * 4) as usize];

@@ -25,7 +25,10 @@ pub struct Atlas {
 impl Atlas {
     /// Cell (column, row) of a sprite.
     pub fn cell(&self, sprite: u16) -> (u16, u16) {
-        ((sprite as u32 % self.cols) as u16, (sprite as u32 / self.cols) as u16)
+        (
+            (sprite as u32 % self.cols) as u16,
+            (sprite as u32 / self.cols) as u16,
+        )
     }
 
     /// Size of one cell in normalised atlas coordinates.
@@ -40,7 +43,13 @@ impl Atlas {
         let mut layers = Vec::with_capacity(sprites.len());
         let mut missing = Vec::new();
         for (i, id) in sprites.iter().enumerate() {
-            let tex = id.strip_prefix("minecraft:").and_then(|p| if p == "missingno" { None } else { assets.texture(p) });
+            let tex = id.strip_prefix("minecraft:").and_then(|p| {
+                if p == "missingno" {
+                    None
+                } else {
+                    assets.texture(p)
+                }
+            });
             let cell = match tex {
                 Some(img) => normalize(&img),
                 None => {
@@ -55,10 +64,16 @@ impl Atlas {
             for y in 0..CELL {
                 let src = (y * CELL * 4) as usize;
                 let dst = (((cy + y) * image.width + cx) * 4) as usize;
-                image.rgba[dst..dst + (CELL * 4) as usize].copy_from_slice(&cell.rgba[src..src + (CELL * 4) as usize]);
+                image.rgba[dst..dst + (CELL * 4) as usize]
+                    .copy_from_slice(&cell.rgba[src..src + (CELL * 4) as usize]);
             }
         }
-        Atlas { image, cols, layers, missing }
+        Atlas {
+            image,
+            cols,
+            layers,
+            missing,
+        }
     }
 }
 
@@ -80,7 +95,11 @@ fn missing_texture() -> Image {
     let mut out = Image::new(CELL, CELL);
     for y in 0..CELL {
         for x in 0..CELL {
-            let c = if (x < 8) ^ (y < 8) { [248, 0, 248, 255] } else { [0, 0, 0, 255] };
+            let c = if (x < 8) ^ (y < 8) {
+                [248, 0, 248, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
             let o = ((y * CELL + x) * 4) as usize;
             out.rgba[o..o + 4].copy_from_slice(&c);
         }
@@ -107,7 +126,11 @@ mod tests {
     #[test]
     fn classifies_alpha() {
         let mut img = Image::new(16, 16);
-        img.rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        img.rgba
+            .iter_mut()
+            .skip(3)
+            .step_by(4)
+            .for_each(|a| *a = 255);
         assert_eq!(classify(&img), Layer::Solid);
         img.rgba[3] = 0;
         assert_eq!(classify(&img), Layer::Cutout);

@@ -36,19 +36,43 @@ pub struct DrawList {
 
 impl DrawList {
     pub fn new(gui_w: f32, gui_h: f32) -> DrawList {
-        DrawList { gui_w, gui_h, clear: [0.0; 3], panorama: None, world: None, verts: Vec::new(), batches: Vec::new() }
+        DrawList {
+            gui_w,
+            gui_h,
+            clear: [0.0; 3],
+            panorama: None,
+            world: None,
+            verts: Vec::new(),
+            batches: Vec::new(),
+        }
     }
 
     /// Append a quad given its four corners (top-left, top-right, bottom-right, bottom-left).
-    pub fn quad(&mut self, tex: TextureId, corners: [[f32; 2]; 4], uvs: [[f32; 2]; 4], color: [u8; 4]) {
+    pub fn quad(
+        &mut self,
+        tex: TextureId,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        color: [u8; 4],
+    ) {
         self.quad4(tex, corners, uvs, [color; 4]);
     }
 
     /// Like `quad` with a color per corner (for gradients).
-    pub fn quad4(&mut self, tex: TextureId, corners: [[f32; 2]; 4], uvs: [[f32; 2]; 4], colors: [[u8; 4]; 4]) {
+    pub fn quad4(
+        &mut self,
+        tex: TextureId,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        colors: [[u8; 4]; 4],
+    ) {
         let start = self.verts.len() as u32;
         for i in [0, 1, 2, 0, 2, 3] {
-            self.verts.push(Vertex { pos: corners[i], uv: uvs[i], color: colors[i] });
+            self.verts.push(Vertex {
+                pos: corners[i],
+                uv: uvs[i],
+                color: colors[i],
+            });
         }
         match self.batches.last_mut() {
             Some((t, r)) if *t == tex && r.end == start => r.end += 6,
@@ -58,11 +82,26 @@ impl DrawList {
 
     /// Axis-aligned textured rectangle.
     #[allow(clippy::too_many_arguments)]
-    pub fn rect(&mut self, tex: TextureId, x: f32, y: f32, w: f32, h: f32, uv0: [f32; 2], uv1: [f32; 2], color: [u8; 4]) {
+    pub fn rect(
+        &mut self,
+        tex: TextureId,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv0: [f32; 2],
+        uv1: [f32; 2],
+        color: [u8; 4],
+    ) {
         self.quad(
             tex,
             [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
-            [[uv0[0], uv0[1]], [uv1[0], uv0[1]], [uv1[0], uv1[1]], [uv0[0], uv1[1]]],
+            [
+                [uv0[0], uv0[1]],
+                [uv1[0], uv0[1]],
+                [uv1[0], uv1[1]],
+                [uv0[0], uv1[1]],
+            ],
             color,
         );
     }
@@ -183,7 +222,10 @@ impl GuiPipeline {
         let uniform_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gui uniform"),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
         });
         let vcap = 64 * 1024;
         let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -204,18 +246,35 @@ impl GuiPipeline {
         }
     }
 
-    pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> TextureId {
+    pub fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+    ) -> TextureId {
         let tex = create_texture(device, queue, w, h, rgba);
         let view = tex.create_view(&Default::default());
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gui texture"),
             layout: &self.tex_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
             ],
         });
-        self.textures.push(Texture { bind_group, size: (w, h), _tex: tex });
+        self.textures.push(Texture {
+            bind_group,
+            size: (w, h),
+            _tex: tex,
+        });
         TextureId(self.textures.len() - 1)
     }
 
@@ -294,8 +353,18 @@ pub(crate) fn nearest_sampler(device: &wgpu::Device, mode: wgpu::AddressMode) ->
     })
 }
 
-pub(crate) fn create_texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32, h: u32, rgba: &[u8]) -> wgpu::Texture {
-    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+pub(crate) fn create_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> wgpu::Texture {
+    let size = wgpu::Extent3d {
+        width: w,
+        height: h,
+        depth_or_array_layers: 1,
+    };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("texture"),
         size,
@@ -307,9 +376,18 @@ pub(crate) fn create_texture(device: &wgpu::Device, queue: &wgpu::Queue, w: u32,
         view_formats: &[],
     });
     queue.write_texture(
-        wgpu::ImageCopyTexture { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::ImageCopyTexture {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
         rgba,
-        wgpu::ImageDataLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+        wgpu::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * w),
+            rows_per_image: Some(h),
+        },
         size,
     );
     tex

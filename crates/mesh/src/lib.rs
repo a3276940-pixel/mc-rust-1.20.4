@@ -50,12 +50,18 @@ fn covers_face(q: &models::BakedQuad, d: Dir) -> bool {
         Dir::Down | Dir::Up => 1,
         _ => 2,
     };
-    let plane = if matches!(d, Dir::Up | Dir::South | Dir::East) { 1.0 } else { 0.0 };
+    let plane = if matches!(d, Dir::Up | Dir::South | Dir::East) {
+        1.0
+    } else {
+        0.0
+    };
     if q.pos.iter().any(|p| (p[a] - plane).abs() > 1e-4) {
         return false;
     }
     (0..3).filter(|&ax| ax != a).all(|ax| {
-        let (lo, hi) = q.pos.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[ax]), h.max(p[ax])));
+        let (lo, hi) = q.pos.iter().fold((f32::MAX, f32::MIN), |(l, h), p| {
+            (l.min(p[ax]), h.max(p[ax]))
+        });
         lo < 1e-4 && hi > 1.0 - 1e-4
     })
 }
@@ -82,7 +88,9 @@ impl BlockModels {
                 mask
             })
             .collect();
-        let tints = (0..registry::state_count()).map(|i| models::tint_of(BlockState(i as u16))).collect();
+        let tints = (0..registry::state_count())
+            .map(|i| models::tint_of(BlockState(i as u16)))
+            .collect();
         let stats = LoadStats {
             states: states.len(),
             quads: states.iter().map(|s| s.quads.len()).sum(),
@@ -122,13 +130,17 @@ impl BlockModels {
         climate
             .iter()
             .map(|c| {
-                let mut grass = c.grass_color.unwrap_or_else(|| Self::colormap(&self.grass_colormap, c.temperature, c.downfall, 0x91BD59));
+                let mut grass = c.grass_color.unwrap_or_else(|| {
+                    Self::colormap(&self.grass_colormap, c.temperature, c.downfall, 0x91BD59)
+                });
                 match c.grass_modifier {
                     1 => grass = ((grass & 0xFEFEFE) + 0x28340A) >> 1,
                     2 => grass = 0x6A7039,
                     _ => {}
                 }
-                let foliage = c.foliage_color.unwrap_or_else(|| Self::colormap(&self.foliage_colormap, c.temperature, c.downfall, 0x77AB2F));
+                let foliage = c.foliage_color.unwrap_or_else(|| {
+                    Self::colormap(&self.foliage_colormap, c.temperature, c.downfall, 0x77AB2F)
+                });
                 [grass, foliage, c.water_color]
             })
             .collect()
@@ -173,15 +185,27 @@ impl MeshWorkers {
                             Err(_) => return,
                         };
                         let t = Instant::now();
-                        let mesh = mesher::mesh_section(&models, &job.neighborhood, &job.colors, job.key);
-                        if tx.send(MeshResult { mesh, generation: job.generation, time: t.elapsed() }).is_err() {
+                        let mesh =
+                            mesher::mesh_section(&models, &job.neighborhood, &job.colors, job.key);
+                        if tx
+                            .send(MeshResult {
+                                mesh,
+                                generation: job.generation,
+                                time: t.elapsed(),
+                            })
+                            .is_err()
+                        {
                             return;
                         }
                     })
                     .expect("spawn mesh worker")
             })
             .collect();
-        MeshWorkers { jobs: Some(job_tx), results: res_rx, threads }
+        MeshWorkers {
+            jobs: Some(job_tx),
+            results: res_rx,
+            threads,
+        }
     }
 
     pub fn submit(&self, job: MeshJob) {

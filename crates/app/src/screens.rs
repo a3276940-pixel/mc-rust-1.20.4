@@ -10,16 +10,36 @@ use std::time::Instant;
 
 pub(crate) enum Screen {
     Title,
-    Multiplayer { selected: Option<usize>, scroll: f32 },
-    Direct { field: TextField },
-    Edit { index: Option<usize>, name: TextField, ip: TextField },
-    ConfirmDelete { index: usize },
-    Options { name: TextField },
-    Connecting { status: String },
-    Disconnected { title: String, reason: String },
+    Multiplayer {
+        selected: Option<usize>,
+        scroll: f32,
+    },
+    Direct {
+        field: TextField,
+    },
+    Edit {
+        index: Option<usize>,
+        name: TextField,
+        ip: TextField,
+    },
+    ConfirmDelete {
+        index: usize,
+    },
+    Options {
+        name: TextField,
+    },
+    Connecting {
+        status: String,
+    },
+    Disconnected {
+        title: String,
+        reason: String,
+    },
     Game,
     Pause,
-    Chat { field: TextField },
+    Chat {
+        field: TextField,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +75,9 @@ const ROW_W: f32 = 305.0;
 impl Screen {
     pub fn has_focused_field(&self) -> bool {
         match self {
-            Screen::Direct { field } | Screen::Options { name: field } | Screen::Chat { field } => field.focused,
+            Screen::Direct { field } | Screen::Options { name: field } | Screen::Chat { field } => {
+                field.focused
+            }
             Screen::Edit { name, ip, .. } => name.focused || ip.focused,
             _ => false,
         }
@@ -63,7 +85,9 @@ impl Screen {
 
     fn fields(&mut self) -> Vec<&mut TextField> {
         match self {
-            Screen::Direct { field } | Screen::Options { name: field } | Screen::Chat { field } => vec![field],
+            Screen::Direct { field } | Screen::Options { name: field } | Screen::Chat { field } => {
+                vec![field]
+            }
             Screen::Edit { name, ip, .. } => vec![name, ip],
             _ => Vec::new(),
         }
@@ -80,30 +104,76 @@ impl App {
                 let l = (h / 4.0).floor() + 48.0;
                 vec![
                     // No integrated server or Realms in this client.
-                    (Action::Noop, Button::new(cx - 100.0, l, 200.0, t("menu.singleplayer")).active(false)),
-                    (Action::Multiplayer, Button::new(cx - 100.0, l + 24.0, 200.0, t("menu.multiplayer"))),
-                    (Action::Noop, Button::new(cx - 100.0, l + 48.0, 200.0, t("menu.online")).active(false)),
-                    (Action::Options, Button::new(cx - 100.0, l + 84.0, 98.0, t("menu.options"))),
-                    (Action::Quit, Button::new(cx + 2.0, l + 84.0, 98.0, t("menu.quit")).active(self.cfg.allow_quit)),
+                    (
+                        Action::Noop,
+                        Button::new(cx - 100.0, l, 200.0, t("menu.singleplayer")).active(false),
+                    ),
+                    (
+                        Action::Multiplayer,
+                        Button::new(cx - 100.0, l + 24.0, 200.0, t("menu.multiplayer")),
+                    ),
+                    (
+                        Action::Noop,
+                        Button::new(cx - 100.0, l + 48.0, 200.0, t("menu.online")).active(false),
+                    ),
+                    (
+                        Action::Options,
+                        Button::new(cx - 100.0, l + 84.0, 98.0, t("menu.options")),
+                    ),
+                    (
+                        Action::Quit,
+                        Button::new(cx + 2.0, l + 84.0, 98.0, t("menu.quit"))
+                            .active(self.cfg.allow_quit),
+                    ),
                 ]
             }
             Screen::Multiplayer { selected, .. } => {
                 let sel = selected.is_some();
                 vec![
-                    (Action::Join, Button::new(cx - 154.0, h - 52.0, 100.0, t("selectServer.select")).active(sel)),
-                    (Action::Direct, Button::new(cx - 50.0, h - 52.0, 100.0, t("selectServer.direct"))),
-                    (Action::Add, Button::new(cx + 54.0, h - 52.0, 100.0, t("selectServer.add"))),
-                    (Action::Edit, Button::new(cx - 154.0, h - 28.0, 70.0, t("selectServer.edit")).active(sel)),
-                    (Action::Delete, Button::new(cx - 74.0, h - 28.0, 70.0, t("selectServer.delete")).active(sel)),
-                    (Action::Refresh, Button::new(cx + 4.0, h - 28.0, 70.0, t("selectServer.refresh"))),
-                    (Action::BackToTitle, Button::new(cx + 80.0, h - 28.0, 75.0, t("gui.back"))),
+                    (
+                        Action::Join,
+                        Button::new(cx - 154.0, h - 52.0, 100.0, t("selectServer.select"))
+                            .active(sel),
+                    ),
+                    (
+                        Action::Direct,
+                        Button::new(cx - 50.0, h - 52.0, 100.0, t("selectServer.direct")),
+                    ),
+                    (
+                        Action::Add,
+                        Button::new(cx + 54.0, h - 52.0, 100.0, t("selectServer.add")),
+                    ),
+                    (
+                        Action::Edit,
+                        Button::new(cx - 154.0, h - 28.0, 70.0, t("selectServer.edit")).active(sel),
+                    ),
+                    (
+                        Action::Delete,
+                        Button::new(cx - 74.0, h - 28.0, 70.0, t("selectServer.delete"))
+                            .active(sel),
+                    ),
+                    (
+                        Action::Refresh,
+                        Button::new(cx + 4.0, h - 28.0, 70.0, t("selectServer.refresh")),
+                    ),
+                    (
+                        Action::BackToTitle,
+                        Button::new(cx + 80.0, h - 28.0, 75.0, t("gui.back")),
+                    ),
                 ]
             }
             Screen::Direct { field } => {
                 let y = (h / 4.0).floor();
                 vec![
-                    (Action::DirectJoin, Button::new(cx - 100.0, y + 108.0, 200.0, t("selectServer.select")).active(!field.value.trim().is_empty())),
-                    (Action::ToServerList, Button::new(cx - 100.0, y + 132.0, 200.0, t("gui.cancel"))),
+                    (
+                        Action::DirectJoin,
+                        Button::new(cx - 100.0, y + 108.0, 200.0, t("selectServer.select"))
+                            .active(!field.value.trim().is_empty()),
+                    ),
+                    (
+                        Action::ToServerList,
+                        Button::new(cx - 100.0, y + 132.0, 200.0, t("gui.cancel")),
+                    ),
                 ]
             }
             Screen::Edit { name, ip, .. } => {
@@ -112,23 +182,61 @@ impl App {
                 vec![
                     (
                         Action::Noop,
-                        Button::new(cx - 100.0, y + 72.0, 200.0, format!("{}: {}", t("addServer.resourcePack"), t("addServer.resourcePack.prompt")))
-                            .active(false),
+                        Button::new(
+                            cx - 100.0,
+                            y + 72.0,
+                            200.0,
+                            format!(
+                                "{}: {}",
+                                t("addServer.resourcePack"),
+                                t("addServer.resourcePack.prompt")
+                            ),
+                        )
+                        .active(false),
                     ),
-                    (Action::EditDone, Button::new(cx - 100.0, y + 114.0, 200.0, t("addServer.add")).active(ok)),
-                    (Action::ToServerList, Button::new(cx - 100.0, y + 138.0, 200.0, t("gui.cancel"))),
+                    (
+                        Action::EditDone,
+                        Button::new(cx - 100.0, y + 114.0, 200.0, t("addServer.add")).active(ok),
+                    ),
+                    (
+                        Action::ToServerList,
+                        Button::new(cx - 100.0, y + 138.0, 200.0, t("gui.cancel")),
+                    ),
                 ]
             }
             Screen::ConfirmDelete { .. } => vec![
-                (Action::DeleteYes, Button::new(cx - 155.0, (h / 6.0).floor() + 96.0, 150.0, t("selectServer.deleteButton"))),
-                (Action::ToServerList, Button::new(cx + 5.0, (h / 6.0).floor() + 96.0, 150.0, t("gui.cancel"))),
+                (
+                    Action::DeleteYes,
+                    Button::new(
+                        cx - 155.0,
+                        (h / 6.0).floor() + 96.0,
+                        150.0,
+                        t("selectServer.deleteButton"),
+                    ),
+                ),
+                (
+                    Action::ToServerList,
+                    Button::new(cx + 5.0, (h / 6.0).floor() + 96.0, 150.0, t("gui.cancel")),
+                ),
             ],
             Screen::Options { name } => vec![(
                 Action::OptionsDone,
-                Button::new(cx - 100.0, (h / 6.0).floor() + 168.0, 200.0, t("gui.done")).active(mc_client::auth::validate_username(&name.value).is_ok()),
+                Button::new(cx - 100.0, (h / 6.0).floor() + 168.0, 200.0, t("gui.done"))
+                    .active(mc_client::auth::validate_username(&name.value).is_ok()),
             )],
-            Screen::Connecting { .. } => vec![(Action::CancelConnect, Button::new(cx - 100.0, (h / 4.0).floor() + 132.0, 200.0, t("gui.cancel")))],
-            Screen::Disconnected { .. } => vec![(Action::ToServerList, Button::new(cx - 100.0, (h / 2.0).floor() + 40.0, 200.0, t("gui.toMenu")))],
+            Screen::Connecting { .. } => vec![(
+                Action::CancelConnect,
+                Button::new(
+                    cx - 100.0,
+                    (h / 4.0).floor() + 132.0,
+                    200.0,
+                    t("gui.cancel"),
+                ),
+            )],
+            Screen::Disconnected { .. } => vec![(
+                Action::ToServerList,
+                Button::new(cx - 100.0, (h / 2.0).floor() + 40.0, 200.0, t("gui.toMenu")),
+            )],
             Screen::Game => {
                 if self.cfg.touch {
                     vec![
@@ -143,12 +251,31 @@ impl App {
             Screen::Pause => {
                 let y = (h / 4.0).floor() + 8.0;
                 vec![
-                    (Action::ReturnToGame, Button::new(cx - 102.0, y, 204.0, t("menu.returnToGame"))),
-                    (Action::Noop, Button::new(cx - 102.0, y + 24.0, 98.0, t("gui.advancements")).active(false)),
-                    (Action::Noop, Button::new(cx + 4.0, y + 24.0, 98.0, t("gui.stats")).active(false)),
-                    (Action::Noop, Button::new(cx - 102.0, y + 48.0, 98.0, t("menu.options")).active(false)),
-                    (Action::Noop, Button::new(cx + 4.0, y + 48.0, 98.0, t("menu.shareToLan")).active(false)),
-                    (Action::Disconnect, Button::new(cx - 102.0, y + 96.0, 204.0, t("menu.disconnect"))),
+                    (
+                        Action::ReturnToGame,
+                        Button::new(cx - 102.0, y, 204.0, t("menu.returnToGame")),
+                    ),
+                    (
+                        Action::Noop,
+                        Button::new(cx - 102.0, y + 24.0, 98.0, t("gui.advancements"))
+                            .active(false),
+                    ),
+                    (
+                        Action::Noop,
+                        Button::new(cx + 4.0, y + 24.0, 98.0, t("gui.stats")).active(false),
+                    ),
+                    (
+                        Action::Noop,
+                        Button::new(cx - 102.0, y + 48.0, 98.0, t("menu.options")).active(false),
+                    ),
+                    (
+                        Action::Noop,
+                        Button::new(cx + 4.0, y + 48.0, 98.0, t("menu.shareToLan")).active(false),
+                    ),
+                    (
+                        Action::Disconnect,
+                        Button::new(cx - 102.0, y + 96.0, 204.0, t("menu.disconnect")),
+                    ),
                 ]
             }
             Screen::Chat { .. } => Vec::new(),
@@ -161,7 +288,10 @@ impl App {
         let cx = (w / 2.0).floor();
         match &self.screen {
             Screen::Direct { .. } => vec![(cx - 100.0, 116.0, 200.0, 20.0)],
-            Screen::Edit { .. } => vec![(cx - 100.0, 66.0, 200.0, 20.0), (cx - 100.0, 106.0, 200.0, 20.0)],
+            Screen::Edit { .. } => vec![
+                (cx - 100.0, 66.0, 200.0, 20.0),
+                (cx - 100.0, 106.0, 200.0, 20.0),
+            ],
             Screen::Options { .. } => vec![(cx - 100.0, (h / 6.0).floor() + 40.0, 200.0, 20.0)],
             Screen::Chat { .. } => vec![(2.0, h - 14.0, w - 4.0, 12.0)],
             _ => Vec::new(),
@@ -177,7 +307,8 @@ impl App {
     }
 
     fn act(&mut self, a: Action) {
-        self.platform.log(mc_platform::Level::Info, &format!("action {a:?}"));
+        self.platform
+            .log(mc_platform::Level::Info, &format!("action {a:?}"));
         let selected = match self.screen {
             Screen::Multiplayer { selected, .. } => selected,
             _ => None,
@@ -185,14 +316,25 @@ impl App {
         match a {
             Action::Noop => {}
             Action::Multiplayer | Action::ToServerList => self.open_server_list(),
-            Action::Options => self.screen = Screen::Options { name: TextField::new(&self.username, 16).focused() },
+            Action::Options => {
+                self.screen = Screen::Options {
+                    name: TextField::new(&self.username, 16).focused(),
+                }
+            }
             Action::Quit => self.request_quit(),
             Action::Join => {
-                if let Some(ip) = selected.and_then(|i| self.servers.get(i)).map(|s| s.ip.clone()) {
+                if let Some(ip) = selected
+                    .and_then(|i| self.servers.get(i))
+                    .map(|s| s.ip.clone())
+                {
                     self.connect(&ip);
                 }
             }
-            Action::Direct => self.screen = Screen::Direct { field: TextField::new(&self.last_direct, 128).focused() },
+            Action::Direct => {
+                self.screen = Screen::Direct {
+                    field: TextField::new(&self.last_direct, 128).focused(),
+                }
+            }
             Action::Add => {
                 self.screen = Screen::Edit {
                     index: None,
@@ -203,7 +345,11 @@ impl App {
             Action::Edit => {
                 if let Some(i) = selected {
                     let s = self.servers[i].clone();
-                    self.screen = Screen::Edit { index: Some(i), name: TextField::new(&s.name, 32).focused(), ip: TextField::new(&s.ip, 128) };
+                    self.screen = Screen::Edit {
+                        index: Some(i),
+                        name: TextField::new(&s.name, 32).focused(),
+                        ip: TextField::new(&s.ip, 128),
+                    };
                 }
             }
             Action::Delete => {
@@ -223,7 +369,10 @@ impl App {
             }
             Action::EditDone => {
                 if let Screen::Edit { index, name, ip } = &self.screen {
-                    let entry = ServerEntry { name: name.value.trim().to_owned(), ip: ip.value.trim().to_owned() };
+                    let entry = ServerEntry {
+                        name: name.value.trim().to_owned(),
+                        ip: ip.value.trim().to_owned(),
+                    };
                     match index {
                         Some(i) => self.servers[*i] = entry,
                         None => self.servers.push(entry),
@@ -257,14 +406,21 @@ impl App {
                 self.disconnect();
                 self.open_server_list();
             }
-            Action::OpenChat => self.screen = Screen::Chat { field: TextField::new("", 256).focused() },
+            Action::OpenChat => {
+                self.screen = Screen::Chat {
+                    field: TextField::new("", 256).focused(),
+                }
+            }
             Action::Pause => self.screen = Screen::Pause,
             Action::ToggleDebug => self.show_debug = !self.show_debug,
         }
     }
 
     fn open_server_list(&mut self) {
-        self.screen = Screen::Multiplayer { selected: None, scroll: 0.0 };
+        self.screen = Screen::Multiplayer {
+            selected: None,
+            scroll: 0.0,
+        };
         self.refresh_pings();
     }
 
@@ -283,7 +439,10 @@ impl App {
         // Focus whichever text field was hit.
         let rects = self.field_rects();
         if !rects.is_empty() {
-            let hit: Vec<bool> = rects.iter().map(|&(x, y, w, h)| mx >= x && my >= y && mx < x + w && my < y + h).collect();
+            let hit: Vec<bool> = rects
+                .iter()
+                .map(|&(x, y, w, h)| mx >= x && my >= y && mx < x + w && my < y + h)
+                .collect();
             if hit.iter().any(|&h| h) {
                 for (f, h) in self.screen.fields().into_iter().zip(hit) {
                     f.focused = h;
@@ -299,7 +458,9 @@ impl App {
                 let idx = ((my - top - 4.0 + *scroll) / ROW_H).floor();
                 if idx >= 0.0 && (idx as usize) < count {
                     let i = idx as usize;
-                    let double = self.last_click.is_some_and(|(t, j)| j == i && now.duration_since(t).as_millis() < 250);
+                    let double = self
+                        .last_click
+                        .is_some_and(|(t, j)| j == i && now.duration_since(t).as_millis() < 250);
                     *selected = Some(i);
                     self.last_click = Some((now, i));
                     if double {
@@ -311,7 +472,8 @@ impl App {
     }
 
     pub(crate) fn scroll(&mut self, lines: f32) {
-        let max = (self.servers.len() as f32 * ROW_H + 8.0 - (self.list_bottom() - LIST_TOP)).max(0.0);
+        let max =
+            (self.servers.len() as f32 * ROW_H + 8.0 - (self.list_bottom() - LIST_TOP)).max(0.0);
         if let Screen::Multiplayer { scroll, .. } = &mut self.screen {
             *scroll = (*scroll - lines * ROW_H / 2.0).clamp(0.0, max);
         }
@@ -328,17 +490,25 @@ impl App {
             (Screen::Game, Key::Escape) => self.screen = Screen::Pause,
             (Screen::Game, Key::Chat) => self.act(Action::OpenChat),
             (Screen::Game, Key::Enter) => self.act(Action::OpenChat),
-            (Screen::Pause, Key::Escape) | (Screen::Chat { .. }, Key::Escape) => self.screen = Screen::Game,
+            (Screen::Pause, Key::Escape) | (Screen::Chat { .. }, Key::Escape) => {
+                self.screen = Screen::Game
+            }
             (Screen::Chat { field }, Key::Enter) => {
                 let msg = field.value.clone();
                 self.screen = Screen::Game;
                 self.send_chat(&msg);
             }
             (Screen::Title, Key::Escape) => {}
-            (Screen::Multiplayer { .. } | Screen::Options { .. }, Key::Escape) => self.screen = Screen::Title,
-            (Screen::Direct { .. } | Screen::Edit { .. } | Screen::ConfirmDelete { .. } | Screen::Disconnected { .. }, Key::Escape) => {
-                self.open_server_list()
+            (Screen::Multiplayer { .. } | Screen::Options { .. }, Key::Escape) => {
+                self.screen = Screen::Title
             }
+            (
+                Screen::Direct { .. }
+                | Screen::Edit { .. }
+                | Screen::ConfirmDelete { .. }
+                | Screen::Disconnected { .. },
+                Key::Escape,
+            ) => self.open_server_list(),
             (Screen::Connecting { .. }, Key::Escape) => self.act(Action::CancelConnect),
             (Screen::Direct { .. }, Key::Enter) => self.act(Action::DirectJoin),
             (Screen::Edit { name, ip, .. }, Key::Tab) => {
@@ -346,7 +516,9 @@ impl App {
                 name.focused = !n;
                 ip.focused = n;
             }
-            (Screen::Edit { name, ip, .. }, Key::Enter) if !name.value.trim().is_empty() && !ip.value.trim().is_empty() => {
+            (Screen::Edit { name, ip, .. }, Key::Enter)
+                if !name.value.trim().is_empty() && !ip.value.trim().is_empty() =>
+            {
                 self.act(Action::EditDone)
             }
             (Screen::Options { .. }, Key::Enter) => self.act(Action::OptionsDone),
@@ -358,7 +530,12 @@ impl App {
                     *selected = Some(next.clamp(0, n as isize - 1) as usize);
                 }
             }
-            (Screen::Multiplayer { selected: Some(_), .. }, Key::Enter) => self.act(Action::Join),
+            (
+                Screen::Multiplayer {
+                    selected: Some(_), ..
+                },
+                Key::Enter,
+            ) => self.act(Action::Join),
             _ => {
                 if let Some(f) = self.screen.fields().into_iter().find(|f| f.focused) {
                     f.key(k);
@@ -378,7 +555,9 @@ impl App {
         let time = self.time_ms();
         match &self.screen {
             Screen::Title => self.draw_title(d),
-            Screen::Multiplayer { selected, scroll } => self.draw_server_list(d, *selected, *scroll),
+            Screen::Multiplayer { selected, scroll } => {
+                self.draw_server_list(d, *selected, *scroll)
+            }
             Screen::Direct { field } => {
                 g.dirt(d, 0.0, 0.0, w, h, 64);
                 g.text_centered(d, &t("selectServer.direct"), cx, 20.0, 0xFFFFFF);
@@ -397,7 +576,13 @@ impl App {
                 g.dirt(d, 0.0, 0.0, w, h, 64);
                 g.text_centered(d, &t("selectServer.deleteQuestion"), cx, 70.0, 0xFFFFFF);
                 let name = self.servers.get(*index).map_or("", |s| s.name.as_str());
-                g.text_centered(d, &self.lang.format("selectServer.deleteWarning", &[name]), cx, 90.0, 0xFFFFFF);
+                g.text_centered(
+                    d,
+                    &self.lang.format("selectServer.deleteWarning", &[name]),
+                    cx,
+                    90.0,
+                    0xFFFFFF,
+                );
             }
             Screen::Options { name } => {
                 g.dirt(d, 0.0, 0.0, w, h, 64);
@@ -436,14 +621,24 @@ impl App {
         if self.cfg.touch {
             // Tiny diagnostics readout: frames advancing + taps arriving.
             let s = format!("f{} t{}", self.frames, self.taps);
-            g.text_plain(d, &s, ((w - g.width(&s)) / 2.0).floor(), h - 9.0, 0x80FFFFFF);
+            g.text_plain(
+                d,
+                &s,
+                ((w - g.width(&s)) / 2.0).floor(),
+                h - 9.0,
+                0x80FFFFFF,
+            );
         }
         if let Screen::Chat { field } = &self.screen {
             g.fill(d, 2.0, h - 14.0, w - 4.0, 12.0, 0x80000000);
             let mut f = field.clone();
             f.focused = true;
             // Chat input has no box sprite: draw text directly like ChatScreen.
-            let shown = format!("{}{}", f.value, if (time / 300) % 2 == 0 { "_" } else { "" });
+            let shown = format!(
+                "{}{}",
+                f.value,
+                if (time / 300) % 2 == 0 { "_" } else { "" }
+            );
             g.text(d, &shown, 4.0, h - 12.0, 0xE0E0E0);
         }
     }
@@ -463,10 +658,34 @@ impl App {
         // LogoRenderer: 256x44 logo at y=30, edition strip overlapping its bottom.
         let cx = (w / 2.0).floor();
         if let Some(logo) = g.sprite("gui/title/minecraft") {
-            g.blit_region(d, logo, cx - 128.0, 30.0, 256.0, 44.0, 0.0, 0.0, 256.0, 44.0, 0xFFFFFFFF);
+            g.blit_region(
+                d,
+                logo,
+                cx - 128.0,
+                30.0,
+                256.0,
+                44.0,
+                0.0,
+                0.0,
+                256.0,
+                44.0,
+                0xFFFFFFFF,
+            );
         }
         if let Some(ed) = g.sprite("gui/title/edition") {
-            g.blit_region(d, ed, cx - 64.0, 30.0 + 44.0 - 7.0, 128.0, 14.0, 0.0, 0.0, 128.0, 14.0, 0xFFFFFFFF);
+            g.blit_region(
+                d,
+                ed,
+                cx - 64.0,
+                30.0 + 44.0 - 7.0,
+                128.0,
+                14.0,
+                0.0,
+                0.0,
+                128.0,
+                14.0,
+                0xFFFFFFFF,
+            );
         }
         // SplashRenderer: rotated -20°, pulsing, yellow.
         if !self.splash.is_empty() {
@@ -482,7 +701,13 @@ impl App {
             };
             g.text_transformed(d, &self.splash, -tw / 2.0, -8.0, 0xFFFFFF00, &transform);
         }
-        g.text(d, "mc-rs 0.1 (Minecraft 1.20.4 protocol)", 2.0, h - 10.0, 0xFFFFFF);
+        g.text(
+            d,
+            "mc-rs 0.1 (Minecraft 1.20.4 protocol)",
+            2.0,
+            h - 10.0,
+            0xFFFFFF,
+        );
     }
 
     fn draw_server_list(&self, d: &mut DrawList, selected: Option<usize>, scroll: f32) {
@@ -507,12 +732,29 @@ impl App {
         g.dirt(d, 0.0, bottom, w, h - bottom, 64);
         g.gradient(d, 0.0, top, w, 4.0, 0xFF000000, 0x00000000);
         g.gradient(d, 0.0, bottom - 4.0, w, 4.0, 0x00000000, 0xFF000000);
-        g.text_centered(d, &self.tr("multiplayer.title"), (w / 2.0).floor(), 20.0, 0xFFFFFF);
+        g.text_centered(
+            d,
+            &self.tr("multiplayer.title"),
+            (w / 2.0).floor(),
+            20.0,
+            0xFFFFFF,
+        );
     }
 
-    fn draw_server_row(&self, d: &mut DrawList, i: usize, s: &ServerEntry, x: f32, y: f32, width: f32) {
+    fn draw_server_row(
+        &self,
+        d: &mut DrawList,
+        i: usize,
+        s: &ServerEntry,
+        x: f32,
+        y: f32,
+        width: f32,
+    ) {
         let g = &self.gfx;
-        let (state, icon) = self.pings.get(i).map_or((&PingState::Pinging, None), |(st, ic)| (st, *ic));
+        let (state, icon) = self
+            .pings
+            .get(i)
+            .map_or((&PingState::Pinging, None), |(st, ic)| (st, *ic));
         match icon.or_else(|| g.sprite("misc/unknown_server")) {
             Some(sp) => g.blit_sprite(d, sp, x, y, 32.0, 32.0),
             None => g.fill(d, x, y, 32.0, 32.0, 0xFF333333),
@@ -520,9 +762,24 @@ impl App {
         g.text(d, &s.name, x + 35.0, y + 1.0, 0xFFFFFF);
         let tick = (self.time_ms() / 100) as usize;
         let (motd, right, ping_sprite) = match state {
-            PingState::Pinging => (self.tr("multiplayer.status.pinging"), String::new(), format!("pinging_{}", (tick % 8).min(4) + 1)),
-            PingState::Failed(_) => (format!("§4{}", self.tr("multiplayer.status.cannot_connect")), String::new(), "unreachable".into()),
-            PingState::Done { motd, online, max, version, protocol, ping_ms } => {
+            PingState::Pinging => (
+                self.tr("multiplayer.status.pinging"),
+                String::new(),
+                format!("pinging_{}", (tick % 8).min(4) + 1),
+            ),
+            PingState::Failed(_) => (
+                format!("§4{}", self.tr("multiplayer.status.cannot_connect")),
+                String::new(),
+                "unreachable".into(),
+            ),
+            PingState::Done {
+                motd,
+                online,
+                max,
+                version,
+                protocol,
+                ping_ms,
+            } => {
                 if *protocol != mc_protocol::PROTOCOL_VERSION {
                     (motd.clone(), format!("§4{version}"), "incompatible".into())
                 } else {
@@ -533,16 +790,33 @@ impl App {
                         600..=999 => 2,
                         _ => 1,
                     };
-                    (motd.clone(), format!("{online}§8/§7{max}"), format!("ping_{bars}"))
+                    (
+                        motd.clone(),
+                        format!("{online}§8/§7{max}"),
+                        format!("ping_{bars}"),
+                    )
                 }
             }
         };
         for (n, line) in g.wrap(&motd, width - 32.0 - 2.0).iter().take(2).enumerate() {
             g.text(d, line, x + 35.0, y + 12.0 + n as f32 * 9.0, 0x808080);
         }
-        g.blit(d, &format!("gui/sprites/server_list/{ping_sprite}"), x + width - 15.0, y, 10.0, 8.0);
+        g.blit(
+            d,
+            &format!("gui/sprites/server_list/{ping_sprite}"),
+            x + width - 15.0,
+            y,
+            10.0,
+            8.0,
+        );
         if !right.is_empty() {
-            g.text(d, &right, x + width - g.width(&right) - 17.0, y + 1.0, 0x808080);
+            g.text(
+                d,
+                &right,
+                x + width - g.width(&right) - 17.0,
+                y + 1.0,
+                0x808080,
+            );
         }
     }
 
@@ -550,7 +824,14 @@ impl App {
         let g = &self.gfx;
         let (w, h) = (self.gui_w, self.gui_h);
         if let Some(c) = g.sprite("gui/sprites/hud/crosshair") {
-            g.blit_sprite(d, c, ((w - c.w) / 2.0).floor(), ((h - c.h) / 2.0).floor(), c.w, c.h);
+            g.blit_sprite(
+                d,
+                c,
+                ((w - c.w) / 2.0).floor(),
+                ((h - c.h) / 2.0).floor(),
+                c.w,
+                c.h,
+            );
         }
         if let Some(game) = &self.game {
             self.draw_hud(d, game);
@@ -577,8 +858,22 @@ impl App {
         }
         let (w, h) = (self.gui_w, self.gui_h);
         let cx = (w / 2.0).floor();
-        g.blit(d, "gui/sprites/hud/hotbar", cx - 91.0, h - 22.0, 182.0, 22.0);
-        g.blit(d, "gui/sprites/hud/hotbar_selection", cx - 91.0 - 1.0 + game.selected as f32 * 20.0, h - 23.0, 24.0, 23.0);
+        g.blit(
+            d,
+            "gui/sprites/hud/hotbar",
+            cx - 91.0,
+            h - 22.0,
+            182.0,
+            22.0,
+        );
+        g.blit(
+            d,
+            "gui/sprites/hud/hotbar_selection",
+            cx - 91.0 - 1.0 + game.selected as f32 * 20.0,
+            h - 23.0,
+            24.0,
+            23.0,
+        );
         for (i, slot) in game.inventory[36..45].iter().enumerate() {
             let Some(stack) = slot else { continue };
             let (x, y) = (cx - 88.0 + i as f32 * 20.0, h - 19.0);
@@ -593,7 +888,14 @@ impl App {
         if game.game_mode == 1 {
             return;
         }
-        g.blit(d, "gui/sprites/hud/experience_bar_background", cx - 91.0, h - 29.0, 182.0, 5.0);
+        g.blit(
+            d,
+            "gui/sprites/hud/experience_bar_background",
+            cx - 91.0,
+            h - 29.0,
+            182.0,
+            5.0,
+        );
         let y = h - 39.0;
         let health = game.health.ceil() as i32;
         for i in 0..10 {
@@ -630,12 +932,32 @@ impl App {
         let (kx, ky) = self.touch.knob();
         let k = 9.0;
         let sprint = self.touch.movement().sprint;
-        g.fill(d, cx + kx - k, cy + ky - k, 2.0 * k, 2.0 * k, if sprint { 0xB0FFD040 } else { 0xA0FFFFFF });
+        g.fill(
+            d,
+            cx + kx - k,
+            cy + ky - k,
+            2.0 * k,
+            2.0 * k,
+            if sprint { 0xB0FFD040 } else { 0xA0FFFFFF },
+        );
         let button = |rect: mc_input::Rect, label: &str, on: bool, d: &mut DrawList| {
-            g.fill(d, rect.x, rect.y, rect.w, rect.h, if on { 0x90FFFFFF } else { 0x50000000 });
+            g.fill(
+                d,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                if on { 0x90FFFFFF } else { 0x50000000 },
+            );
             g.fill(d, rect.x, rect.y, rect.w, 1.0, 0x60FFFFFF);
             g.fill(d, rect.x, rect.y + rect.h - 1.0, rect.w, 1.0, 0x60FFFFFF);
-            g.text_centered(d, label, rect.x + rect.w / 2.0, rect.y + (rect.h - 8.0) / 2.0, if on { 0x202020 } else { 0xFFFFFF });
+            g.text_centered(
+                d,
+                label,
+                rect.x + rect.w / 2.0,
+                rect.y + (rect.h - 8.0) / 2.0,
+                if on { 0x202020 } else { 0xFFFFFF },
+            );
         };
         button(l.jump, "^", self.touch.jump_held(), d);
         button(l.sneak, "v", self.touch.sneak_on, d);
@@ -645,31 +967,78 @@ impl App {
         let g = &self.gfx;
         // F3 style: grey boxes, no shadow.
         {
-            let mut lines = vec![format!("Minecraft 1.20.4 (mc-rs) {:.0} fps — {}", self.fps, game.address)];
+            let mut lines = vec![format!(
+                "Minecraft 1.20.4 (mc-rs) {:.0} fps — {}",
+                self.fps, game.address
+            )];
             if let Some(p) = &game.player {
                 let pos = p.pos;
-                lines.push(format!("XYZ: {:.3} / {:.5} / {:.3}", pos[0], pos[1], pos[2]));
-                let (bx, by, bz) = (pos[0].floor() as i32, pos[1].floor() as i32, pos[2].floor() as i32);
+                lines.push(format!(
+                    "XYZ: {:.3} / {:.5} / {:.3}",
+                    pos[0], pos[1], pos[2]
+                ));
+                let (bx, by, bz) = (
+                    pos[0].floor() as i32,
+                    pos[1].floor() as i32,
+                    pos[2].floor() as i32,
+                );
                 lines.push(format!("Block: {bx} {by} {bz}"));
-                lines.push(format!("Chunk: {} {} in {}", bx >> 4, bz >> 4, game.dimension));
-                let below = (by - 3..by).rev().map(|y| game.world.block(bx, y, bz)).find(|b| !b.is_air());
+                lines.push(format!(
+                    "Chunk: {} {} in {}",
+                    bx >> 4,
+                    bz >> 4,
+                    game.dimension
+                ));
+                let below = (by - 3..by)
+                    .rev()
+                    .map(|y| game.world.block(bx, y, bz))
+                    .find(|b| !b.is_air());
                 if let Some(b) = below {
                     lines.push(format!("Standing on: {b}"));
                 }
-                lines.push(format!("Facing: yaw {:.1} pitch {:.1}", p.yaw.rem_euclid(360.0), p.pitch));
+                lines.push(format!(
+                    "Facing: yaw {:.1} pitch {:.1}",
+                    p.yaw.rem_euclid(360.0),
+                    p.pitch
+                ));
                 let v = p.vel;
-                let state = [(p.on_ground, "on ground"), (p.sprinting, "sprinting"), (p.is_crouching(), "sneaking"), (p.abilities.flying, "flying"), (p.is_in_water(), "in water")];
+                let state = [
+                    (p.on_ground, "on ground"),
+                    (p.sprinting, "sprinting"),
+                    (p.is_crouching(), "sneaking"),
+                    (p.abilities.flying, "flying"),
+                    (p.is_in_water(), "in water"),
+                ];
                 let flags: Vec<&str> = state.iter().filter(|s| s.0).map(|s| s.1).collect();
-                lines.push(format!("Motion: {:.3} {:.3} {:.3} {}", v[0], v[1], v[2], flags.join(", ")));
+                lines.push(format!(
+                    "Motion: {:.3} {:.3} {:.3} {}",
+                    v[0],
+                    v[1],
+                    v[2],
+                    flags.join(", ")
+                ));
                 if let Some(t) = game.interact.target {
                     let b = game.world.block(t.pos[0], t.pos[1], t.pos[2]);
-                    lines.push(format!("Targeted block: {} {} {} {:?} {b}", t.pos[0], t.pos[1], t.pos[2], t.face));
+                    lines.push(format!(
+                        "Targeted block: {} {} {} {:?} {b}",
+                        t.pos[0], t.pos[1], t.pos[2], t.face
+                    ));
                 }
                 if let Some((d, prog)) = game.interact.progress() {
-                    lines.push(format!("Digging: {} {} {} {:.0}%", d[0], d[1], d[2], prog * 100.0));
+                    lines.push(format!(
+                        "Digging: {} {} {} {:.0}%",
+                        d[0],
+                        d[1],
+                        d[2],
+                        prog * 100.0
+                    ));
                 }
             }
-            lines.push(format!("Chunks loaded: {} ({:.1} MiB)", game.world.len(), game.world.heap_bytes() as f64 / 1048576.0));
+            lines.push(format!(
+                "Chunks loaded: {} ({:.1} MiB)",
+                game.world.len(),
+                game.world.heap_bytes() as f64 / 1048576.0
+            ));
             let ws = &self.world_stats;
             lines.push(format!(
                 "Sections: {} drawn / {} meshed, {}k quads, {:.1} / {:.1} MiB GPU",
@@ -681,7 +1050,10 @@ impl App {
             ));
             let ms = &self.view.stats;
             let avg = ms.mesh_time.as_secs_f64() * 1000.0 / ms.meshed.max(1) as f64;
-            lines.push(format!("Meshing: {} in flight, {} chunks waiting, {avg:.2} ms/section", ms.in_flight, ms.pending_chunks));
+            lines.push(format!(
+                "Meshing: {} in flight, {} chunks waiting, {avg:.2} ms/section",
+                ms.in_flight, ms.pending_chunks
+            ));
             for (i, l) in lines.iter().enumerate() {
                 let y = 2.0 + i as f32 * 9.0;
                 g.fill(d, 1.0, y - 1.0, g.width(l) + 1.0, 9.0, 0x90505050);
@@ -702,10 +1074,21 @@ impl App {
             if !open && age > CHAT_FADE {
                 break;
             }
-            let fade = if open { 1.0 } else { (1.0 - age.as_secs_f32() / CHAT_FADE.as_secs_f32()).clamp(0.0, 1.0) * 10.0 };
+            let fade = if open {
+                1.0
+            } else {
+                (1.0 - age.as_secs_f32() / CHAT_FADE.as_secs_f32()).clamp(0.0, 1.0) * 10.0
+            };
             let alpha = (fade.min(1.0) * 255.0) as u32;
             for line in g.wrap(text, width - 4.0).iter().rev() {
-                g.fill(d, 0.0, y - 9.0, width + 4.0, 9.0, ((alpha / 2) << 24) & 0xFF000000);
+                g.fill(
+                    d,
+                    0.0,
+                    y - 9.0,
+                    width + 4.0,
+                    9.0,
+                    ((alpha / 2) << 24) & 0xFF000000,
+                );
                 g.text(d, line, 2.0, y - 8.0, (alpha.max(4) << 24) | 0xFFFFFF);
                 y -= 9.0;
                 shown += 1;
@@ -716,4 +1099,3 @@ impl App {
         }
     }
 }
-

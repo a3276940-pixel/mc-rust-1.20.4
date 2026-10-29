@@ -15,7 +15,11 @@ pub enum Json {
 
 impl Json {
     pub fn parse(s: &str) -> Result<Json> {
-        let mut p = Parser { s: s.as_bytes(), i: 0, depth: 0 };
+        let mut p = Parser {
+            s: s.as_bytes(),
+            i: 0,
+            depth: 0,
+        };
         let v = p.value()?;
         p.ws();
         if p.i != p.s.len() {
@@ -157,7 +161,11 @@ impl Parser<'_> {
                 if self.depth > 256 {
                     return Err(self.err("nesting too deep"));
                 }
-                let v = if self.peek() == Some(b'[') { self.array() } else { self.object() };
+                let v = if self.peek() == Some(b'[') {
+                    self.array()
+                } else {
+                    self.object()
+                };
                 self.depth -= 1;
                 v
             }
@@ -222,17 +230,30 @@ impl Parser<'_> {
 
     fn number(&mut self) -> Result<Json> {
         let start = self.i;
-        while self.i < self.s.len() && matches!(self.s[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+        while self.i < self.s.len()
+            && matches!(
+                self.s[self.i],
+                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+            )
+        {
             self.i += 1;
         }
         let txt = std::str::from_utf8(&self.s[start..self.i]).unwrap();
-        txt.parse::<f64>().map(Json::Number).map_err(|_| self.err("bad number"))
+        txt.parse::<f64>()
+            .map(Json::Number)
+            .map_err(|_| self.err("bad number"))
     }
 
     fn hex4(&mut self) -> Result<u32> {
-        let h = self.s.get(self.i..self.i + 4).ok_or_else(|| self.err("short \\u escape"))?;
-        let v = u32::from_str_radix(std::str::from_utf8(h).map_err(|_| self.err("bad escape"))?, 16)
-            .map_err(|_| self.err("bad \\u escape"))?;
+        let h = self
+            .s
+            .get(self.i..self.i + 4)
+            .ok_or_else(|| self.err("short \\u escape"))?;
+        let v = u32::from_str_radix(
+            std::str::from_utf8(h).map_err(|_| self.err("bad escape"))?,
+            16,
+        )
+        .map_err(|_| self.err("bad \\u escape"))?;
         self.i += 4;
         Ok(v)
     }
@@ -245,7 +266,10 @@ impl Parser<'_> {
             while self.i < self.s.len() && self.s[self.i] != b'"' && self.s[self.i] != b'\\' {
                 self.i += 1;
             }
-            out.push_str(std::str::from_utf8(&self.s[start..self.i]).map_err(|_| self.err("invalid UTF-8"))?);
+            out.push_str(
+                std::str::from_utf8(&self.s[start..self.i])
+                    .map_err(|_| self.err("invalid UTF-8"))?,
+            );
             match self.peek() {
                 Some(b'"') => {
                     self.i += 1;
@@ -266,7 +290,9 @@ impl Parser<'_> {
                         b't' => out.push('\t'),
                         b'u' => {
                             let hi = self.hex4()?;
-                            let cp = if (0xD800..0xDC00).contains(&hi) && self.s[self.i..].starts_with(b"\\u") {
+                            let cp = if (0xD800..0xDC00).contains(&hi)
+                                && self.s[self.i..].starts_with(b"\\u")
+                            {
                                 self.i += 2;
                                 let lo = self.hex4()?;
                                 0x10000 + ((hi - 0xD800) << 10) + (lo.wrapping_sub(0xDC00) & 0x3FF)
@@ -293,7 +319,10 @@ mod tests {
         let s = r#"{"version":{"name":"1.20.4","protocol":765},"players":{"max":20,"online":0},
             "description":{"text":"A \"Minecraft\" Server é 😀"},"enforcesSecureChat":true}"#;
         let v = Json::parse(s).unwrap();
-        assert_eq!(v.get("version").unwrap().get("protocol").unwrap().as_f64(), Some(765.0));
+        assert_eq!(
+            v.get("version").unwrap().get("protocol").unwrap().as_f64(),
+            Some(765.0)
+        );
         assert_eq!(
             v.get("description").unwrap().get("text").unwrap().as_str(),
             Some("A \"Minecraft\" Server é 😀")

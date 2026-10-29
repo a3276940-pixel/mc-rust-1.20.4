@@ -26,7 +26,11 @@ impl Shape {
 
     /// Whether cell (x, y, z) is full. Out-of-range cells are empty (`isFullWide`).
     pub fn is_full(&self, x: i32, y: i32, z: i32) -> bool {
-        let (nx, ny, nz) = (self.size(0) as i32, self.size(1) as i32, self.size(2) as i32);
+        let (nx, ny, nz) = (
+            self.size(0) as i32,
+            self.size(1) as i32,
+            self.size(2) as i32,
+        );
         if x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz {
             return false;
         }
@@ -124,7 +128,9 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn take<const N: usize>(&mut self) -> [u8; N] {
-        let v: [u8; N] = self.b[self.i..self.i + N].try_into().expect("physics.bin truncated");
+        let v: [u8; N] = self.b[self.i..self.i + N]
+            .try_into()
+            .expect("physics.bin truncated");
         self.i += N;
         v
     }
@@ -157,12 +163,25 @@ fn decode(b: &[u8]) -> Physics {
             });
             let cells = (coords[0].len() - 1) * (coords[1].len() - 1) * (coords[2].len() - 1);
             let full = (0..cells.div_ceil(8)).map(|_| r.u8()).collect();
-            let boxes = (0..r.u8()).map(|_| std::array::from_fn(|_| r.f64())).collect();
-            Shape { coords, full, boxes }
+            let boxes = (0..r.u8())
+                .map(|_| std::array::from_fn(|_| r.f64()))
+                .collect();
+            Shape {
+                coords,
+                full,
+                boxes,
+            }
         })
         .collect();
     let states = (0..r.u32())
-        .map(|_| StatePhysics { collision: r.u16(), outline: r.u16(), flags: r.u8(), fluid: r.u8(), light_emission: r.u8(), sturdy: r.u8() })
+        .map(|_| StatePhysics {
+            collision: r.u16(),
+            outline: r.u16(),
+            flags: r.u8(),
+            fluid: r.u8(),
+            light_emission: r.u8(),
+            sturdy: r.u8(),
+        })
         .collect();
     let blocks = (0..r.u32())
         .map(|_| BlockPhysics {
@@ -181,7 +200,11 @@ fn decode(b: &[u8]) -> Physics {
         })
         .collect();
     assert_eq!(r.i, b.len(), "physics.bin has trailing data");
-    Physics { shapes, states, blocks }
+    Physics {
+        shapes,
+        states,
+        blocks,
+    }
 }
 
 pub fn physics() -> &'static Physics {
@@ -216,7 +239,12 @@ impl BlockState {
             2 => FluidKind::Lava,
             _ => return None,
         };
-        Some(Fluid { kind, amount: f & 15, falling: f & 64 != 0, source: f & 128 != 0 })
+        Some(Fluid {
+            kind,
+            amount: f & 15,
+            falling: f & 64 != 0,
+            source: f & 128 != 0,
+        })
     }
 
     /// `isFaceSturdy` for a direction index (down, up, north, south, west, east).
@@ -244,7 +272,11 @@ impl BlockState {
         let h = b.max_horizontal_offset as f64;
         let ox = ((((seed & 15) as f32 / 15.0) as f64 - 0.5) * 0.5).clamp(-h, h);
         let oz = ((((seed >> 8 & 15) as f32 / 15.0) as f64 - 0.5) * 0.5).clamp(-h, h);
-        let oy = if b.offset == OffsetType::Xyz { (((seed >> 4 & 15) as f32 / 15.0) as f64 - 1.0) * b.max_vertical_offset as f64 } else { 0.0 };
+        let oy = if b.offset == OffsetType::Xyz {
+            (((seed >> 4 & 15) as f32 / 15.0) as f64 - 1.0) * b.max_vertical_offset as f64
+        } else {
+            0.0
+        };
         [ox, oy, oz]
     }
 }
@@ -252,7 +284,10 @@ impl BlockState {
 /// `Mth.getSeed`: Java int multiply (wrapping) widened to long, then long arithmetic.
 pub fn get_seed(x: i32, y: i32, z: i32) -> i64 {
     let mut i = (x.wrapping_mul(3129871) as i64) ^ (z as i64).wrapping_mul(116129781) ^ y as i64;
-    i = i.wrapping_mul(i).wrapping_mul(42317861).wrapping_add(i.wrapping_mul(11));
+    i = i
+        .wrapping_mul(i)
+        .wrapping_mul(42317861)
+        .wrapping_add(i.wrapping_mul(11));
     i >> 16
 }
 
@@ -282,12 +317,26 @@ mod tests {
         let slab = st("oak_slab", &[("type", "bottom")]).collision_shape();
         assert_eq!(slab.boxes, vec![[0.0, 0.0, 0.0, 1.0, 0.5, 1.0]]);
         // Fences collide 1.5 blocks high and reach outside their cell.
-        let fence = st("oak_fence", &[("north", "false"), ("east", "false"), ("south", "false"), ("west", "false")]);
-        assert_eq!(fence.collision_shape().boxes, vec![[0.375, 0.0, 0.375, 0.625, 1.5, 0.625]]);
+        let fence = st(
+            "oak_fence",
+            &[
+                ("north", "false"),
+                ("east", "false"),
+                ("south", "false"),
+                ("west", "false"),
+            ],
+        );
+        assert_eq!(
+            fence.collision_shape().boxes,
+            vec![[0.375, 0.0, 0.375, 0.625, 1.5, 0.625]]
+        );
         assert!(fence.has_flag(flags::LARGE_COLLISION));
         // Soul sand is 14/16 high for collision but a full block outline.
         let soul = st("soul_sand", &[]);
-        assert_eq!(soul.collision_shape().boxes, vec![[0.0, 0.0, 0.0, 1.0, 0.875, 1.0]]);
+        assert_eq!(
+            soul.collision_shape().boxes,
+            vec![[0.0, 0.0, 0.0, 1.0, 0.875, 1.0]]
+        );
         assert!(soul.outline_shape().is_block());
         assert_eq!(soul.block_physics().speed_factor, 0.4);
         assert_eq!(st("ice", &[]).block_physics().friction, 0.98);
@@ -299,12 +348,17 @@ mod tests {
     #[test]
     fn fluids() {
         let w = st("water", &[("level", "0")]).fluid().unwrap();
-        assert_eq!((w.kind, w.amount, w.source, w.falling), (FluidKind::Water, 8, true, false));
+        assert_eq!(
+            (w.kind, w.amount, w.source, w.falling),
+            (FluidKind::Water, 8, true, false)
+        );
         let f = st("water", &[("level", "9")]).fluid().unwrap();
         assert_eq!((f.amount, f.source, f.falling), (8, false, true));
         let l = st("lava", &[("level", "3")]).fluid().unwrap();
         assert_eq!((l.kind, l.amount), (FluidKind::Lava, 5));
-        let logged = st("oak_slab", &[("type", "bottom"), ("waterlogged", "true")]).fluid().unwrap();
+        let logged = st("oak_slab", &[("type", "bottom"), ("waterlogged", "true")])
+            .fluid()
+            .unwrap();
         assert!(logged.source);
         assert_eq!(st("stone", &[]).fluid(), None);
     }
@@ -322,7 +376,11 @@ mod tests {
         assert!(!grass.has_flag(flags::OFFSET_OUTLINE));
         assert!(st("poppy", &[]).has_flag(flags::OFFSET_OUTLINE));
         assert!(!st("poppy", &[]).has_flag(flags::OFFSET_COLLISION));
-        assert!(st("bamboo", &[("age", "0"), ("leaves", "none"), ("stage", "0")]).has_flag(flags::OFFSET_COLLISION));
+        assert!(st(
+            "bamboo",
+            &[("age", "0"), ("leaves", "none"), ("stage", "0")]
+        )
+        .has_flag(flags::OFFSET_COLLISION));
         assert_eq!(st("stone", &[]).offset_at(5, 9), [0.0; 3]);
     }
 }

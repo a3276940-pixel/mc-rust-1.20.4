@@ -33,7 +33,11 @@ pub const LINE_HEIGHT: f32 = 9.0;
 impl Font {
     /// `read` loads a resource path such as `assets/minecraft/font/include/default.json`.
     pub fn load(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Font, String> {
-        let mut font = Font { pages: Vec::new(), glyphs: HashMap::new(), spaces: HashMap::new() };
+        let mut font = Font {
+            pages: Vec::new(),
+            glyphs: HashMap::new(),
+            spaces: HashMap::new(),
+        };
         font.add_file(read, "minecraft:default", 0)?;
         if font.glyphs.is_empty() {
             return Err("font has no bitmap glyphs".into());
@@ -41,7 +45,12 @@ impl Font {
         Ok(font)
     }
 
-    fn add_file(&mut self, read: &dyn Fn(&str) -> Option<Vec<u8>>, id: &str, depth: usize) -> Result<(), String> {
+    fn add_file(
+        &mut self,
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+        id: &str,
+        depth: usize,
+    ) -> Result<(), String> {
         if depth > 8 {
             return Err("font references nest too deep".into());
         }
@@ -50,8 +59,13 @@ impl Font {
             // Optional providers (e.g. unifont, which lives outside the jar) are skipped.
             return Ok(());
         };
-        let json = Json::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{path}: {e}"))?;
-        for p in json.get("providers").and_then(Json::as_array).unwrap_or_default() {
+        let json =
+            Json::parse(&String::from_utf8_lossy(&bytes)).map_err(|e| format!("{path}: {e}"))?;
+        for p in json
+            .get("providers")
+            .and_then(Json::as_array)
+            .unwrap_or_default()
+        {
             match p.get("type").and_then(Json::as_str) {
                 Some("reference") => {
                     if let Some(r) = p.get("id").and_then(Json::as_str) {
@@ -74,10 +88,19 @@ impl Font {
         Ok(())
     }
 
-    fn add_bitmap(&mut self, read: &dyn Fn(&str) -> Option<Vec<u8>>, p: &Json) -> Result<(), String> {
-        let file = p.get("file").and_then(Json::as_str).ok_or("bitmap provider without file")?;
+    fn add_bitmap(
+        &mut self,
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+        p: &Json,
+    ) -> Result<(), String> {
+        let file = p
+            .get("file")
+            .and_then(Json::as_str)
+            .ok_or("bitmap provider without file")?;
         let path = format!("assets/{}/textures/{}", namespace(file), path_of(file));
-        let Some(bytes) = read(&path) else { return Ok(()) };
+        let Some(bytes) = read(&path) else {
+            return Ok(());
+        };
         let img = crate::png::decode(&bytes).map_err(|e| format!("{path}: {e}"))?;
         let rows: Vec<Vec<char>> = p
             .get("chars")
@@ -165,7 +188,11 @@ impl Font {
         for para in s.split('\n') {
             let mut line = String::new();
             for word in para.split(' ') {
-                let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+                let candidate = if line.is_empty() {
+                    word.to_owned()
+                } else {
+                    format!("{line} {word}")
+                };
                 if self.width(&candidate) <= max || line.is_empty() {
                     line = candidate;
                 } else {

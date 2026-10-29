@@ -18,7 +18,10 @@ struct StderrPlatform {
 impl Platform for StderrPlatform {
     fn log(&self, level: Level, msg: &str) {
         if level <= self.max {
-            eprintln!("[{:8.3}] {level:5} {msg}", self.start.elapsed().as_secs_f64());
+            eprintln!(
+                "[{:8.3}] {level:5} {msg}",
+                self.start.elapsed().as_secs_f64()
+            );
         }
     }
 }
@@ -46,16 +49,34 @@ fn main() {
             "-v" => verbosity = 1,
             "-vv" => verbosity = 2,
             "--name" => name = it.next().cloned().unwrap_or_else(|| usage()),
-            "--seconds" => seconds = Some(it.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage())),
+            "--seconds" => {
+                seconds = Some(
+                    it.next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or_else(|| usage()),
+                )
+            }
             "--dump-chunks" => dump_dir = Some(it.next().cloned().unwrap_or_else(|| usage())),
-            "--max-dump" => max_dump = it.next().and_then(|s| s.parse().ok()).unwrap_or_else(|| usage()),
-            "--watch" => watch.push(it.next().and_then(|s| parse_xyz(s)).unwrap_or_else(|| usage())),
+            "--max-dump" => {
+                max_dump = it
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| usage())
+            }
+            "--watch" => watch.push(
+                it.next()
+                    .and_then(|s| parse_xyz(s))
+                    .unwrap_or_else(|| usage()),
+            ),
             s if s.starts_with('-') => usage(),
             _ => positional.push(a.clone()),
         }
     }
     let max = [Level::Info, Level::Debug, Level::Trace][verbosity];
-    let platform = Arc::new(StderrPlatform { max, start: Instant::now() });
+    let platform = Arc::new(StderrPlatform {
+        max,
+        start: Instant::now(),
+    });
     let (cmd, addr) = match positional.as_slice() {
         [c, a] => (c.as_str(), a.as_str()),
         _ => usage(),
@@ -86,7 +107,9 @@ fn main() {
                 eprintln!("{e}");
                 std::process::exit(2)
             }
-            let code = join(&host, port, &name, seconds, dump_dir, max_dump, &watch, platform);
+            let code = join(
+                &host, port, &name, seconds, dump_dir, max_dump, &watch, platform,
+            );
             std::process::exit(code)
         }
         _ => usage(),
@@ -135,7 +158,8 @@ fn join(
     let mut world = World::new(WorldShape::OVERWORLD, 8);
     let mut parse = ParseStats::default();
     let mut feet: Option<[f64; 3]> = None;
-    let mut watched: Vec<(i32, i32, i32, Option<BlockState>)> = watch.iter().map(|&(x, y, z)| (x, y, z, None)).collect();
+    let mut watched: Vec<(i32, i32, i32, Option<BlockState>)> =
+        watch.iter().map(|&(x, y, z)| (x, y, z, None)).collect();
     if let Some(d) = &dump_dir {
         std::fs::create_dir_all(d).expect("create dump dir");
     }
@@ -144,18 +168,33 @@ fn join(
             platform.log(Level::Info, "time limit reached, disconnecting");
             break;
         }
-        let Some(ev) = session.wait_event(Duration::from_millis(200)) else { continue };
+        let Some(ev) = session.wait_event(Duration::from_millis(200)) else {
+            continue;
+        };
         let mut world_changed = false;
         match ev {
             Event::Registries { codec } => registry = RegistryInfo::from_codec(&codec),
-            Event::Joined { dimension_type, view_distance, .. } => {
+            Event::Joined {
+                dimension_type,
+                view_distance,
+                ..
+            } => {
                 joined_at = Some(started.elapsed());
-                let shape = registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD);
-                platform.log(Level::Info, &format!("world shape for {dimension_type}: {shape:?}"));
+                let shape = registry
+                    .shape(&dimension_type)
+                    .unwrap_or(WorldShape::OVERWORLD);
+                platform.log(
+                    Level::Info,
+                    &format!("world shape for {dimension_type}: {shape:?}"),
+                );
                 world = World::new(shape, view_distance);
             }
             Event::Respawned { dimension_type, .. } => {
-                world.reset(registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD));
+                world.reset(
+                    registry
+                        .shape(&dimension_type)
+                        .unwrap_or(WorldShape::OVERWORLD),
+                );
             }
             Event::Teleported { pos, .. } => feet = Some(pos),
             Event::CenterChunk { x, z } => world.set_center(x, z),
@@ -167,7 +206,10 @@ fn join(
                     if dumped < max_dump {
                         let path = format!("{d}/chunk_{x}_{z}.bin");
                         std::fs::write(&path, &body).expect("write chunk dump");
-                        platform.log(Level::Info, &format!("dumped {path} ({} bytes)", body.len()));
+                        platform.log(
+                            Level::Info,
+                            &format!("dumped {path} ({} bytes)", body.len()),
+                        );
                         dumped += 1;
                     }
                 }
@@ -215,12 +257,21 @@ fn join(
         if world_changed {
             // Report what the player stands on once its chunk is present.
             if let Some(p) = feet {
-                let (x, y, z) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
+                let (x, y, z) = (
+                    p[0].floor() as i32,
+                    p[1].floor() as i32,
+                    p[2].floor() as i32,
+                );
                 if world.chunk(x >> 4, z >> 4).is_some() {
-                    let below = (y - 3..y).rev().map(|yy| (yy, world.block(x, yy, z))).find(|(_, b)| !b.is_air());
+                    let below = (y - 3..y)
+                        .rev()
+                        .map(|yy| (yy, world.block(x, yy, z)))
+                        .find(|(_, b)| !b.is_air());
                     match below {
-                        Some((yy, b)) => platform.log(Level::Info, &format!("standing above {b} at {x} {yy} {z}")),
-                        None => platform.log(Level::Info, &format!("no block within 3 below {x} {y} {z}")),
+                        Some((yy, b)) => platform
+                            .log(Level::Info, &format!("standing above {b} at {x} {yy} {z}")),
+                        None => platform
+                            .log(Level::Info, &format!("no block within 3 below {x} {y} {z}")),
                     }
                     feet = None;
                 }
@@ -248,7 +299,11 @@ fn join(
     if let Some(c) = first_chunk_at {
         println!("time to 1st chunk  {:.0} ms", c.as_secs_f64() * 1000.0);
     }
-    println!("chunks received    {chunks_loaded} ({} in world, {:.1} KiB raw)", world.len(), chunk_bytes as f64 / 1024.0);
+    println!(
+        "chunks received    {chunks_loaded} ({} in world, {:.1} KiB raw)",
+        world.len(),
+        chunk_bytes as f64 / 1024.0
+    );
     println!(
         "chunk parse        {} ok, {} failed, avg {:.3} ms, max {:.3} ms",
         parse.ok,
@@ -256,10 +311,21 @@ fn join(
         parse.total.as_secs_f64() * 1000.0 / parse.ok.max(1) as f64,
         parse.max.as_secs_f64() * 1000.0
     );
-    println!("world memory       {:.1} MiB ({} chunks)", world.heap_bytes() as f64 / (1024.0 * 1024.0), world.len());
+    println!(
+        "world memory       {:.1} MiB ({} chunks)",
+        world.heap_bytes() as f64 / (1024.0 * 1024.0),
+        world.len()
+    );
     println!("block updates      {}", parse.block_updates);
-    println!("packets in/out     {}/{}", stats.packets_in, stats.packets_out);
-    println!("wire bytes in/out  {:.1} KiB / {:.1} KiB", stats.bytes_in as f64 / 1024.0, stats.bytes_out as f64 / 1024.0);
+    println!(
+        "packets in/out     {}/{}",
+        stats.packets_in, stats.packets_out
+    );
+    println!(
+        "wire bytes in/out  {:.1} KiB / {:.1} KiB",
+        stats.bytes_in as f64 / 1024.0,
+        stats.bytes_out as f64 / 1024.0
+    );
     println!("keep-alives        {}", stats.keep_alives);
     println!("decode errors      {}", stats.decode_errors);
     let mut unknown: Vec<_> = stats.unknown.iter().collect();
@@ -267,16 +333,30 @@ fn join(
     let list: Vec<String> = unknown
         .iter()
         .map(|((state, id), n)| {
-            let nm = if *state == "play" { mc_protocol::packets::play::Clientbound::name_of(*id) } else { "?" };
+            let nm = if *state == "play" {
+                mc_protocol::packets::play::Clientbound::name_of(*id)
+            } else {
+                "?"
+            };
             format!("{state}/0x{id:02X} {nm} x{n}")
         })
         .collect();
-    println!("unhandled packets  {}", if list.is_empty() { "none".into() } else { list.join(", ") });
+    println!(
+        "unhandled packets  {}",
+        if list.is_empty() {
+            "none".into()
+        } else {
+            list.join(", ")
+        }
+    );
     exit
 }
 
 fn parse_xyz(s: &str) -> Option<(i32, i32, i32)> {
-    let v: Vec<i32> = s.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let v: Vec<i32> = s
+        .split(',')
+        .map(|p| p.trim().parse().ok())
+        .collect::<Option<_>>()?;
     match v.as_slice() {
         [x, y, z] => Some((*x, *y, *z)),
         _ => None,

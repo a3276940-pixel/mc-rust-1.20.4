@@ -11,21 +11,21 @@ mod view;
 pub mod widgets;
 
 use gfx::{Gfx, Sprite};
+use mc_assets::{Assets, Lang};
+use mc_client::{Account, Event, Session, SessionConfig, Translator};
 pub use mc_input::GameKey;
 use mc_input::{Keys, TouchControls};
 use mc_physics::{Outgoing, Player};
-use mc_assets::{Assets, Lang};
-use mc_client::{Account, Event, Session, SessionConfig, Translator};
 use mc_platform::{Level, Platform};
 use mc_protocol::packets::play;
 use mc_render::{DrawList, Renderer};
 use mc_world::{RegistryInfo, World, WorldShape};
 use screens::Screen;
 use servers::{PingState, Pinger, ServerEntry};
-use view::WorldView;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use view::WorldView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -59,21 +59,46 @@ pub enum TouchPhase {
 /// Input in physical pixels. Touch taps arrive as PointerDown/PointerUp.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
-    PointerMove { x: f32, y: f32 },
-    PointerDown { x: f32, y: f32 },
-    PointerUp { x: f32, y: f32 },
+    PointerMove {
+        x: f32,
+        y: f32,
+    },
+    PointerDown {
+        x: f32,
+        y: f32,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+    },
     PointerLeave,
-    Scroll { lines: f32 },
+    Scroll {
+        lines: f32,
+    },
     Text(String),
     Key(Key),
     /// A finger on a touch screen (several can be down at once).
-    Touch { id: u64, phase: TouchPhase, x: f32, y: f32 },
+    Touch {
+        id: u64,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+    },
     /// A movement key went down or up.
-    GameKey { key: GameKey, down: bool },
+    GameKey {
+        key: GameKey,
+        down: bool,
+    },
     /// Relative mouse motion in pixels while the cursor is captured (desktop).
-    MouseLook { dx: f32, dy: f32 },
+    MouseLook {
+        dx: f32,
+        dy: f32,
+    },
     /// Mouse button while the cursor is captured: left attacks, right uses.
-    MouseButton { right: bool, down: bool },
+    MouseButton {
+        right: bool,
+        down: bool,
+    },
 }
 
 pub struct AppConfig {
@@ -147,13 +172,40 @@ impl Game {
         }
         let s = &self.session;
         let r = match o {
-            Outgoing::Position { pos, on_ground } => s.send(&play::SetPlayerPosition { x: pos[0], y: pos[1], z: pos[2], on_ground }),
-            Outgoing::PositionRotation { pos, yaw, pitch, on_ground } => {
-                s.send(&play::SetPlayerPositionRotation { x: pos[0], y: pos[1], z: pos[2], yaw, pitch, on_ground })
-            }
-            Outgoing::Rotation { yaw, pitch, on_ground } => s.send(&play::SetPlayerRotation { yaw, pitch, on_ground }),
+            Outgoing::Position { pos, on_ground } => s.send(&play::SetPlayerPosition {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+                on_ground,
+            }),
+            Outgoing::PositionRotation {
+                pos,
+                yaw,
+                pitch,
+                on_ground,
+            } => s.send(&play::SetPlayerPositionRotation {
+                x: pos[0],
+                y: pos[1],
+                z: pos[2],
+                yaw,
+                pitch,
+                on_ground,
+            }),
+            Outgoing::Rotation {
+                yaw,
+                pitch,
+                on_ground,
+            } => s.send(&play::SetPlayerRotation {
+                yaw,
+                pitch,
+                on_ground,
+            }),
             Outgoing::OnGround(g) => s.send(&play::SetPlayerOnGround(g)),
-            Outgoing::Command(action) => s.send(&play::PlayerCommand { entity_id: self.entity_id, action, data: 0 }),
+            Outgoing::Command(action) => s.send(&play::PlayerCommand {
+                entity_id: self.entity_id,
+                action,
+                data: 0,
+            }),
             Outgoing::Abilities(flags) => s.send(&play::SPlayerAbilities(flags)),
         };
         let _ = r;
@@ -227,25 +279,47 @@ pub fn gui_scale(w: u32, h: u32) -> u32 {
 }
 
 impl App {
-    pub fn new(assets: Arc<Assets>, renderer: &mut Renderer, platform: Arc<dyn Platform>, cfg: AppConfig) -> Result<App, String> {
+    pub fn new(
+        assets: Arc<Assets>,
+        renderer: &mut Renderer,
+        platform: Arc<dyn Platform>,
+        cfg: AppConfig,
+    ) -> Result<App, String> {
         let gfx = Gfx::load(&assets, renderer)?;
         let lang = Arc::new(assets.lang()?);
         let has_panorama = load_panorama(&assets, renderer);
         let view = WorldView::new(&assets, renderer, &*platform);
         let splashes = assets.splashes();
-        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
-        let splash = splashes.get(seed % splashes.len().max(1)).cloned().unwrap_or_default();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as usize);
+        let splash = splashes
+            .get(seed % splashes.len().max(1))
+            .cloned()
+            .unwrap_or_default();
         let servers = servers::load(&servers::servers_path(&cfg.data_dir));
         let opts = load_options(&cfg.data_dir);
-        let username = opts.iter().find(|(k, _)| k == "username").map_or("Player".to_owned(), |(_, v)| v.clone());
-        let last_direct = opts.iter().find(|(k, _)| k == "lastServer").map_or(String::new(), |(_, v)| v.clone());
+        let username = opts
+            .iter()
+            .find(|(k, _)| k == "username")
+            .map_or("Player".to_owned(), |(_, v)| v.clone());
+        let last_direct = opts
+            .iter()
+            .find(|(k, _)| k == "lastServer")
+            .map_or(String::new(), |(_, v)| v.clone());
         let render_distance = opts
             .iter()
             .find(|(k, _)| k == "renderDistance")
             .and_then(|(_, v)| v.parse().ok())
             .unwrap_or(8i32)
             .clamp(2, 32);
-        platform.log(Level::Info, &format!("loaded assets; {} saved servers; panorama: {has_panorama}", servers.len()));
+        platform.log(
+            Level::Info,
+            &format!(
+                "loaded assets; {} saved servers; panorama: {has_panorama}",
+                servers.len()
+            ),
+        );
         Ok(App {
             assets,
             icons: std::collections::HashMap::new(),
@@ -312,7 +386,10 @@ impl App {
                 let (gx, gy) = to_gui(x, y, self.scale);
                 self.mouse = Some((gx, gy));
                 if let Some((lx, ly)) = self.look_drag {
-                    self.turn((gx - lx) * TOUCH_DEGREES_PER_GUI_PX, (gy - ly) * TOUCH_DEGREES_PER_GUI_PX);
+                    self.turn(
+                        (gx - lx) * TOUCH_DEGREES_PER_GUI_PX,
+                        (gy - ly) * TOUCH_DEGREES_PER_GUI_PX,
+                    );
                     self.look_drag = Some((gx, gy));
                 }
             }
@@ -321,10 +398,19 @@ impl App {
                 let (gx, gy) = to_gui(x, y, self.scale);
                 self.taps += 1;
                 if self.taps <= 20 {
-                    self.platform.log(Level::Info, &format!("tap {} at {x:.0},{y:.0} px = {gx:.1},{gy:.1} gui (scale {})", self.taps, self.scale));
+                    self.platform.log(
+                        Level::Info,
+                        &format!(
+                            "tap {} at {x:.0},{y:.0} px = {gx:.1},{gy:.1} gui (scale {})",
+                            self.taps, self.scale
+                        ),
+                    );
                 }
                 self.mouse = Some((gx, gy));
-                if let Some(slot) = self.hotbar_slot_at(gx, gy).filter(|_| matches!(self.screen, Screen::Game)) {
+                if let Some(slot) = self
+                    .hotbar_slot_at(gx, gy)
+                    .filter(|_| matches!(self.screen, Screen::Game))
+                {
                     if let Some(g) = &mut self.game {
                         g.selected = slot;
                     }
@@ -338,7 +424,13 @@ impl App {
             Input::Scroll { lines } if matches!(self.screen, Screen::Game) => {
                 // Inventory.swapPaint: wheel up selects the slot to the left.
                 if let Some(g) = &mut self.game {
-                    let d = if lines > 0.0 { -1 } else if lines < 0.0 { 1 } else { 0 };
+                    let d = if lines > 0.0 {
+                        -1
+                    } else if lines < 0.0 {
+                        1
+                    } else {
+                        0
+                    };
                     g.selected = (g.selected as i32 + d).rem_euclid(9) as u8;
                 }
             }
@@ -432,10 +524,17 @@ impl App {
     /// Make sure the icons of the items on the hotbar are rendered and uploaded.
     fn prepare_icons(&mut self, renderer: &mut Renderer) {
         let Some(g) = &self.game else { return };
-        let wanted: Vec<i32> = g.inventory[36..45].iter().flatten().map(|s| s.item).filter(|id| !self.icons.contains_key(id)).collect();
+        let wanted: Vec<i32> = g.inventory[36..45]
+            .iter()
+            .flatten()
+            .map(|s| s.item)
+            .filter(|id| !self.icons.contains_key(id))
+            .collect();
         for id in wanted {
-            let icon = mc_world::items::item_name(id).and_then(|name| mc_mesh::items::item_icon(&self.assets, name));
-            self.icons.insert(id, icon.map(|img| Gfx::upload_image(renderer, &img, 16.0)));
+            let icon = mc_world::items::item_name(id)
+                .and_then(|name| mc_mesh::items::item_icon(&self.assets, name));
+            self.icons
+                .insert(id, icon.map(|img| Gfx::upload_image(renderer, &img, 16.0)));
         }
     }
 
@@ -484,7 +583,9 @@ impl App {
 
     /// Whether the desktop should capture the mouse (in game, not on a touch device).
     pub fn wants_mouse_grab(&self) -> bool {
-        !self.cfg.touch && matches!(self.screen, Screen::Game) && self.game.as_ref().is_some_and(|g| g.terrain_ready)
+        !self.cfg.touch
+            && matches!(self.screen, Screen::Game)
+            && self.game.as_ref().is_some_and(|g| g.terrain_ready)
     }
 
     /// Advance and draw one frame for a framebuffer of `w` x `h` physical pixels.
@@ -511,33 +612,68 @@ impl App {
         let mut d = DrawList::new(self.gui_w, self.gui_h);
         let mut entity_meshes = None;
         if let Some(g) = self.game.as_ref().filter(|g| g.terrain_ready) {
-            if matches!(self.screen, Screen::Game | Screen::Pause | Screen::Chat { .. }) {
+            if matches!(
+                self.screen,
+                Screen::Game | Screen::Pause | Screen::Chat { .. }
+            ) {
                 if let Some(p) = &g.player {
                     // Interpolate between the last two ticks, like vanilla's partial tick.
                     let k = (g.tick_acc / TICK).clamp(0.0, 1.0) as f64;
                     let lerp = |a: f64, b: f64| a + (b - a) * k;
                     let eye_h = g.eye.1 + (g.eye.0 - g.eye.1) * k as f32;
-                    let eye = [lerp(p.old_pos[0], p.pos[0]), lerp(p.old_pos[1], p.pos[1]) + eye_h as f64, lerp(p.old_pos[2], p.pos[2])];
+                    let eye = [
+                        lerp(p.old_pos[0], p.pos[0]),
+                        lerp(p.old_pos[1], p.pos[1]) + eye_h as f64,
+                        lerp(p.old_pos[2], p.pos[2]),
+                    ];
                     let sky = self.sky_color(g);
                     let c = |s: u32| ((sky >> s) & 0xFF) as f32 / 255.0;
                     d.clear = [c(16), c(8), c(0)];
-                    let mut frame = view::world_frame(eye, p.yaw, p.pitch, w as f32 / h.max(1) as f32, self.render_distance, sky);
+                    let mut frame = view::world_frame(
+                        eye,
+                        p.yaw,
+                        p.pitch,
+                        w as f32 / h.max(1) as f32,
+                        self.render_distance,
+                        sky,
+                    );
                     if matches!(self.screen, Screen::Game) {
                         // GameRenderer.pick: from the interpolated eye (entity eye height, not the camera's).
-                        let at = [lerp(p.old_pos[0], p.pos[0]), lerp(p.old_pos[1], p.pos[1]) + p.eye_height() as f64, lerp(p.old_pos[2], p.pos[2])];
-                        if let Some(hit) = mc_physics::clip::pick(&g.world, at, p.pitch, p.yaw, interact::reach(g.game_mode)) {
+                        let at = [
+                            lerp(p.old_pos[0], p.pos[0]),
+                            lerp(p.old_pos[1], p.pos[1]) + p.eye_height() as f64,
+                            lerp(p.old_pos[2], p.pos[2]),
+                        ];
+                        if let Some(hit) = mc_physics::clip::pick(
+                            &g.world,
+                            at,
+                            p.pitch,
+                            p.yaw,
+                            interact::reach(g.game_mode),
+                        ) {
                             frame.outline = view::outline_boxes(&g.world, hit.pos, eye);
                         }
                     }
                     let mut meshes: Vec<(String, Vec<u8>)> = Vec::new();
-                    g.entities.draw(&g.world, eye, k as f32, self.render_distance as f64 * 16.0, |texture, verts| {
-                        // SAFETY: EntityVertex is #[repr(C)] f32/u8 arrays (24 bytes) without padding.
-                        let bytes = unsafe { std::slice::from_raw_parts(verts.as_ptr() as *const u8, std::mem::size_of_val(verts)) };
-                        match meshes.iter_mut().find(|m| m.0 == texture) {
-                            Some(m) => m.1.extend_from_slice(bytes),
-                            None => meshes.push((texture.to_owned(), bytes.to_vec())),
-                        }
-                    });
+                    g.entities.draw(
+                        &g.world,
+                        eye,
+                        k as f32,
+                        self.render_distance as f64 * 16.0,
+                        |texture, verts| {
+                            // SAFETY: EntityVertex is #[repr(C)] f32/u8 arrays (24 bytes) without padding.
+                            let bytes = unsafe {
+                                std::slice::from_raw_parts(
+                                    verts.as_ptr() as *const u8,
+                                    std::mem::size_of_val(verts),
+                                )
+                            };
+                            match meshes.iter_mut().find(|m| m.0 == texture) {
+                                Some(m) => m.1.extend_from_slice(bytes),
+                                None => meshes.push((texture.to_owned(), bytes.to_vec())),
+                            }
+                        },
+                    );
                     entity_meshes = Some((frame, meshes));
                 }
             }
@@ -548,13 +684,17 @@ impl App {
                 let id = match self.entity_textures.get(&path) {
                     Some(id) => *id,
                     None => {
-                        let id = self.assets.texture(&path).and_then(|img| renderer.upload_entity_texture(img.width, img.height, &img.rgba));
+                        let id = self.assets.texture(&path).and_then(|img| {
+                            renderer.upload_entity_texture(img.width, img.height, &img.rgba)
+                        });
                         self.entity_textures.insert(path, id);
                         id
                     }
                 };
                 if let Some(texture) = id {
-                    frame.entities.push(mc_render::EntityBatch { texture, vertices });
+                    frame
+                        .entities
+                        .push(mc_render::EntityBatch { texture, vertices });
                 }
             }
             d.world = Some(frame);
@@ -566,7 +706,11 @@ impl App {
     /// Re-ping every saved server (Refresh, and on entering the list).
     pub(crate) fn refresh_pings(&mut self) {
         self.ping_generation += 1;
-        self.pings = self.servers.iter().map(|_| (PingState::Pinging, None)).collect();
+        self.pings = self
+            .servers
+            .iter()
+            .map(|_| (PingState::Pinging, None))
+            .collect();
         for (i, s) in self.servers.iter().enumerate() {
             self.pinger.ping(i, self.ping_generation, &s.ip);
         }
@@ -584,14 +728,18 @@ impl App {
 
     pub(crate) fn save_servers(&self) {
         if let Err(e) = servers::save(&servers::servers_path(&self.cfg.data_dir), &self.servers) {
-            self.platform.log(Level::Warn, &format!("could not save servers: {e}"));
+            self.platform
+                .log(Level::Warn, &format!("could not save servers: {e}"));
         }
     }
 
     /// Rewrite options.txt, keeping keys owned by others (e.g. the iOS launcher).
     pub(crate) fn save_options(&self) {
         let mut opts = load_options(&self.cfg.data_dir);
-        for (k, v) in [("username", self.username.clone()), ("lastServer", self.last_direct.clone())] {
+        for (k, v) in [
+            ("username", self.username.clone()),
+            ("lastServer", self.last_direct.clone()),
+        ] {
             match opts.iter_mut().find(|(key, _)| key == k) {
                 Some(e) => e.1 = v,
                 None => opts.push((k.to_owned(), v)),
@@ -599,8 +747,11 @@ impl App {
         }
         let text: String = opts.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
         let path = self.cfg.data_dir.join("options.txt");
-        if let Err(e) = std::fs::create_dir_all(&self.cfg.data_dir).and_then(|_| std::fs::write(&path, text)) {
-            self.platform.log(Level::Warn, &format!("could not save options: {e}"));
+        if let Err(e) =
+            std::fs::create_dir_all(&self.cfg.data_dir).and_then(|_| std::fs::write(&path, text))
+        {
+            self.platform
+                .log(Level::Warn, &format!("could not save options: {e}"));
         }
     }
 
@@ -615,7 +766,10 @@ impl App {
         let (host, port) = match mc_client::parse_address(address) {
             Ok(v) => v,
             Err(e) => {
-                self.screen = Screen::Disconnected { title: self.tr("connect.failed"), reason: e };
+                self.screen = Screen::Disconnected {
+                    title: self.tr("connect.failed"),
+                    reason: e,
+                };
                 return;
             }
         };
@@ -652,7 +806,9 @@ impl App {
             health: 20.0,
             entities: entities::Entities::default(),
         });
-        self.screen = Screen::Connecting { status: self.tr("connect.connecting") };
+        self.screen = Screen::Connecting {
+            status: self.tr("connect.connecting"),
+        };
     }
 
     pub(crate) fn disconnect(&mut self) {
@@ -667,14 +823,28 @@ impl App {
         if msg.is_empty() {
             return;
         }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let (ts, salt) = (now.as_millis() as i64, now.subsec_nanos() as i64 ^ 0x5DEECE66D);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let (ts, salt) = (
+            now.as_millis() as i64,
+            now.subsec_nanos() as i64 ^ 0x5DEECE66D,
+        );
         let r = match msg.strip_prefix('/') {
-            Some(cmd) => g.session.send(&play::ChatCommand { command: cmd.chars().take(256).collect(), timestamp: ts, salt }),
-            None => g.session.send(&play::ChatMessage { message: msg.chars().take(256).collect(), timestamp: ts, salt }),
+            Some(cmd) => g.session.send(&play::ChatCommand {
+                command: cmd.chars().take(256).collect(),
+                timestamp: ts,
+                salt,
+            }),
+            None => g.session.send(&play::ChatMessage {
+                message: msg.chars().take(256).collect(),
+                timestamp: ts,
+                salt,
+            }),
         };
         if let Err(e) = r {
-            self.platform.log(Level::Warn, &format!("chat send failed: {e}"));
+            self.platform
+                .log(Level::Warn, &format!("chat send failed: {e}"));
         }
     }
 
@@ -692,7 +862,13 @@ impl App {
                     g.registry = RegistryInfo::from_codec(&codec);
                     self.view.set_registry(&g.registry);
                 }
-                Event::Joined { entity_id, dimension, dimension_type, view_distance, game_mode } => {
+                Event::Joined {
+                    entity_id,
+                    dimension,
+                    dimension_type,
+                    view_distance,
+                    game_mode,
+                } => {
                     g.joined = true;
                     g.entity_id = entity_id;
                     g.game_mode = game_mode;
@@ -702,12 +878,21 @@ impl App {
                     g.dimension = dimension;
                     g.dimension_type = dimension_type.clone();
                     self.view.reset(renderer);
-                    g.world = World::new(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD), view_distance);
+                    g.world = World::new(
+                        g.registry
+                            .shape(&dimension_type)
+                            .unwrap_or(WorldShape::OVERWORLD),
+                        view_distance,
+                    );
                     if let Screen::Connecting { status } = &mut self.screen {
                         *status = self.lang.get("multiplayer.downloadingTerrain");
                     }
                 }
-                Event::Respawned { dimension, dimension_type, game_mode } => {
+                Event::Respawned {
+                    dimension,
+                    dimension_type,
+                    game_mode,
+                } => {
                     g.dimension = dimension;
                     g.game_mode = game_mode;
                     g.dimension_type = dimension_type.clone();
@@ -715,18 +900,27 @@ impl App {
                     g.player = None;
                     g.interact.reset();
                     g.entities.clear();
-                    g.world.reset(g.registry.shape(&dimension_type).unwrap_or(WorldShape::OVERWORLD));
+                    g.world.reset(
+                        g.registry
+                            .shape(&dimension_type)
+                            .unwrap_or(WorldShape::OVERWORLD),
+                    );
                     g.terrain_ready = false;
                     self.view.reset(renderer);
                 }
                 Event::Teleported { .. } => {}
                 Event::SyncPosition(t) => {
                     let first = g.player.is_none();
-                    let p = g.player.get_or_insert_with(|| Player::new([0.0; 3], 0.0, 0.0));
+                    let p = g
+                        .player
+                        .get_or_insert_with(|| Player::new([0.0; 3], 0.0, 0.0));
                     let reply = p.apply_teleport([t.x, t.y, t.z], t.yaw, t.pitch, t.flags);
                     self.platform.log(
                         Level::Info,
-                        &format!("teleport {} to {:.3} {:.3} {:.3} flags {:#x} -> {:.3} {:.3} {:.3}", t.teleport_id, t.x, t.y, t.z, t.flags, p.pos[0], p.pos[1], p.pos[2]),
+                        &format!(
+                            "teleport {} to {:.3} {:.3} {:.3} flags {:#x} -> {:.3} {:.3} {:.3}",
+                            t.teleport_id, t.x, t.y, t.z, t.flags, p.pos[0], p.pos[1], p.pos[2]
+                        ),
                     );
                     if first {
                         g.eye = (p.eye_height(), p.eye_height());
@@ -744,8 +938,19 @@ impl App {
                     g.configure_player();
                 }
                 Event::Attributes(attrs) => {
-                    if let (Some(p), Some(a)) = (&mut g.player, attrs.iter().find(|a| a.key == "minecraft:generic.movement_speed")) {
-                        p.set_movement_speed_attribute(a.base, a.modifiers.iter().map(|m| (m.uuid, m.amount, m.operation)).collect());
+                    if let (Some(p), Some(a)) = (
+                        &mut g.player,
+                        attrs
+                            .iter()
+                            .find(|a| a.key == "minecraft:generic.movement_speed"),
+                    ) {
+                        p.set_movement_speed_attribute(
+                            a.base,
+                            a.modifiers
+                                .iter()
+                                .map(|m| (m.uuid, m.amount, m.operation))
+                                .collect(),
+                        );
                     }
                 }
                 Event::Velocity(v) => {
@@ -756,7 +961,8 @@ impl App {
                 Event::CenterChunk { x, z } => g.world.set_center(x, z),
                 Event::ChunkLoaded { body, .. } => {
                     if let Err(e) = g.world.load_chunk(&body) {
-                        self.platform.log(Level::Warn, &format!("chunk parse failed: {e}"));
+                        self.platform
+                            .log(Level::Warn, &format!("chunk parse failed: {e}"));
                     }
                 }
                 Event::ChunkUnloaded { x, z } => g.world.unload(x, z),
@@ -774,8 +980,15 @@ impl App {
                         g.push_chat(text);
                     }
                 }
-                Event::PlayerChat { chat_type, sender, content, target } => {
-                    let (key, args) = g.registry.chat_args(chat_type, &sender, &content, target.as_deref());
+                Event::PlayerChat {
+                    chat_type,
+                    sender,
+                    content,
+                    target,
+                } => {
+                    let (key, args) =
+                        g.registry
+                            .chat_args(chat_type, &sender, &content, target.as_deref());
                     let args: Vec<&str> = args.iter().map(String::as_str).collect();
                     g.push_chat(self.lang.format(&key, &args));
                 }
@@ -826,7 +1039,10 @@ impl App {
         // Vanilla leaves "Loading terrain..." once the player's chunk is present.
         if g.joined && !g.terrain_ready {
             if let Some(p) = g.pos() {
-                if g.world.chunk((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4).is_some() {
+                if g.world
+                    .chunk((p[0].floor() as i32) >> 4, (p[2].floor() as i32) >> 4)
+                    .is_some()
+                {
                     g.terrain_ready = true;
                     if matches!(self.screen, Screen::Connecting { .. }) {
                         self.screen = Screen::Game;
@@ -839,7 +1055,11 @@ impl App {
             self.game = None;
             self.view.reset(renderer);
             if !matches!(self.screen, Screen::Multiplayer { .. } | Screen::Title) {
-                let title = if was_joined { self.tr("disconnect.lost") } else { self.tr("connect.failed") };
+                let title = if was_joined {
+                    self.tr("disconnect.lost")
+                } else {
+                    self.tr("connect.failed")
+                };
                 self.screen = Screen::Disconnected { title, reason };
             }
         }
@@ -881,8 +1101,18 @@ impl App {
             self.buttons.use_clicks = 0;
             return;
         }
-        let m = if playing { self.keys.movement().merge(self.touch.movement()) } else { mc_input::Movement::default() };
-        let input = mc_physics::Input { forward: m.forward, left: m.left, jump: m.jump, shift: m.sneak, sprint: m.sprint };
+        let m = if playing {
+            self.keys.movement().merge(self.touch.movement())
+        } else {
+            mc_input::Movement::default()
+        };
+        let input = mc_physics::Input {
+            forward: m.forward,
+            left: m.left,
+            jump: m.jump,
+            shift: m.sneak,
+            sprint: m.sprint,
+        };
         g.tick_acc += dt;
         let mut ticks = 0;
         while g.tick_acc >= TICK {
@@ -906,13 +1136,44 @@ impl App {
             self.buttons.tap = false;
             for r in g.interact.tick(buttons, g.game_mode, p, &mut g.world) {
                 let r = match r {
-                    interact::Request::Dig { status, pos, face, sequence } => {
-                        let pos = mc_protocol::codec::BlockPos { x: pos[0], y: pos[1], z: pos[2] };
-                        g.session.send(&play::PlayerAction { status, pos, face: face as u8, sequence })
+                    interact::Request::Dig {
+                        status,
+                        pos,
+                        face,
+                        sequence,
+                    } => {
+                        let pos = mc_protocol::codec::BlockPos {
+                            x: pos[0],
+                            y: pos[1],
+                            z: pos[2],
+                        };
+                        g.session.send(&play::PlayerAction {
+                            status,
+                            pos,
+                            face: face as u8,
+                            sequence,
+                        })
                     }
-                    interact::Request::UseItemOn { pos, face, cursor, inside, sequence } => {
-                        let pos = mc_protocol::codec::BlockPos { x: pos[0], y: pos[1], z: pos[2] };
-                        g.session.send(&play::UseItemOn { hand: 0, pos, face: face as i32, cursor, inside, sequence })
+                    interact::Request::UseItemOn {
+                        pos,
+                        face,
+                        cursor,
+                        inside,
+                        sequence,
+                    } => {
+                        let pos = mc_protocol::codec::BlockPos {
+                            x: pos[0],
+                            y: pos[1],
+                            z: pos[2],
+                        };
+                        g.session.send(&play::UseItemOn {
+                            hand: 0,
+                            pos,
+                            face: face as i32,
+                            cursor,
+                            inside,
+                            sequence,
+                        })
                     }
                     interact::Request::Swing => g.session.send(&play::SwingArm(0)),
                 };
@@ -934,7 +1195,11 @@ impl App {
     /// The sky colour of the biome the player stands in (plains blue if unknown).
     fn sky_color(&self, g: &Game) -> u32 {
         let Some(p) = g.pos() else { return 0x78A7FF };
-        let (x, y, z) = (p[0].floor() as i32, p[1].floor() as i32, p[2].floor() as i32);
+        let (x, y, z) = (
+            p[0].floor() as i32,
+            p[1].floor() as i32,
+            p[2].floor() as i32,
+        );
         g.world
             .chunk(x >> 4, z >> 4)
             .map(|c| c.biome((x & 15) as usize, y, (z & 15) as usize))
@@ -953,11 +1218,15 @@ impl Game {
 }
 
 fn load_panorama(assets: &Assets, r: &mut Renderer) -> bool {
-    let faces: Vec<_> = (0..6).filter_map(|i| assets.texture(&format!("gui/title/background/panorama_{i}"))).collect();
+    let faces: Vec<_> = (0..6)
+        .filter_map(|i| assets.texture(&format!("gui/title/background/panorama_{i}")))
+        .collect();
     if faces.len() != 6 || faces.iter().any(|f| f.width <= 4) {
         return false;
     }
-    r.set_panorama(std::array::from_fn(|i| (faces[i].width, faces[i].height, faces[i].rgba.as_slice())));
+    r.set_panorama(std::array::from_fn(|i| {
+        (faces[i].width, faces[i].height, faces[i].rgba.as_slice())
+    }));
     true
 }
 
@@ -965,7 +1234,10 @@ fn load_options(dir: &std::path::Path) -> Vec<(String, String)> {
     std::fs::read_to_string(dir.join("options.txt"))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())))
+        .filter_map(|l| {
+            l.split_once(':')
+                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        })
         .collect()
 }
 

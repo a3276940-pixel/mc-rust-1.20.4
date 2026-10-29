@@ -2,7 +2,7 @@
 //! items composite their layer textures; block items are drawn in 3D with their model's
 //! `display.gui` pose (the familiar isometric cube), with a depth buffer.
 
-use crate::models::{tint_of, Baker, BakedQuad, GuiTransform, ItemModel, Tint};
+use crate::models::{tint_of, BakedQuad, Baker, GuiTransform, ItemModel, Tint};
 use mc_assets::{Assets, Image};
 use mc_world::BlockState;
 use std::collections::HashMap;
@@ -13,10 +13,19 @@ pub const ICON_PX: u32 = 64;
 /// The icon for an item (by registry name, e.g. "stone"), or `None` if its model is missing.
 pub fn item_icon(assets: &Assets, item: &str) -> Option<Image> {
     let mut baker = Baker::new(assets);
-    let mut textures = Textures { assets, cache: HashMap::new() };
+    let mut textures = Textures {
+        assets,
+        cache: HashMap::new(),
+    };
     match baker.item_model(item)? {
         ItemModel::Flat(layers) => flat(&mut textures, &layers, item),
-        ItemModel::Model { quads, gui } => Some(render_3d(&mut textures, &baker.sprites, &quads, gui, item_tint(assets, item))),
+        ItemModel::Model { quads, gui } => Some(render_3d(
+            &mut textures,
+            &baker.sprites,
+            &quads,
+            gui,
+            item_tint(assets, item),
+        )),
     }
 }
 
@@ -53,7 +62,10 @@ fn item_tint(assets: &Assets, item: &str) -> u32 {
         Tint::Grass => assets
             .texture("colormap/grass")
             .map(|m| {
-                let (x, y) = (((1.0 - 0.5) * 255.0) as u32, ((1.0 - 1.0 * 0.5) * 255.0) as u32);
+                let (x, y) = (
+                    ((1.0 - 0.5) * 255.0) as u32,
+                    ((1.0 - 1.0 * 0.5) * 255.0) as u32,
+                );
                 let i = ((y.min(m.height - 1) * m.width + x.min(m.width - 1)) * 4) as usize;
                 (m.rgba[i] as u32) << 16 | (m.rgba[i + 1] as u32) << 8 | m.rgba[i + 2] as u32
             })
@@ -69,14 +81,24 @@ fn item_tint(assets: &Assets, item: &str) -> u32 {
 fn flat(textures: &mut Textures, layers: &[String], item: &str) -> Option<Image> {
     let base = textures.get(&layers[0])?.clone();
     let (w, h) = (base.width, base.height);
-    let mut out = Image { width: w, height: h, rgba: vec![0; (w * h * 4) as usize] };
+    let mut out = Image {
+        width: w,
+        height: h,
+        rgba: vec![0; (w * h * 4) as usize],
+    };
     for (i, layer) in layers.iter().enumerate() {
-        let Some(img) = textures.get(layer) else { continue };
+        let Some(img) = textures.get(layer) else {
+            continue;
+        };
         if img.width != w || img.height != h {
             continue;
         }
         // Undyed leather armor is brown (DyeableLeatherItem.DEFAULT_LEATHER_COLOR).
-        let tint = if i == 0 && item.starts_with("leather_") { 0xA06540 } else { 0xFFFFFF };
+        let tint = if i == 0 && item.starts_with("leather_") {
+            0xA06540
+        } else {
+            0xFFFFFF
+        };
         for p in 0..(w * h) as usize {
             let a = img.rgba[p * 4 + 3] as u32;
             if a == 0 {
@@ -114,13 +136,27 @@ fn rot_z(v: V3, deg: f32) -> V3 {
 /// `ItemTransform.apply` then `translate(-0.5)`: block coordinates to icon space (x right,
 /// y up, z toward the viewer, one unit = the icon's width).
 fn pose(p: V3, g: &GuiTransform) -> V3 {
-    let v = [(p[0] - 0.5) * g.scale[0], (p[1] - 0.5) * g.scale[1], (p[2] - 0.5) * g.scale[2]];
+    let v = [
+        (p[0] - 0.5) * g.scale[0],
+        (p[1] - 0.5) * g.scale[1],
+        (p[2] - 0.5) * g.scale[2],
+    ];
     // JOML rotationXYZ: z first, then y, then x.
     let v = rot_x(rot_y(rot_z(v, g.rotation[2]), g.rotation[1]), g.rotation[0]);
-    [v[0] + g.translation[0] / 16.0, v[1] + g.translation[1] / 16.0, v[2] + g.translation[2] / 16.0]
+    [
+        v[0] + g.translation[0] / 16.0,
+        v[1] + g.translation[1] / 16.0,
+        v[2] + g.translation[2] / 16.0,
+    ]
 }
 
-fn render_3d(textures: &mut Textures, sprites: &[String], quads: &[BakedQuad], gui: GuiTransform, tint: u32) -> Image {
+fn render_3d(
+    textures: &mut Textures,
+    sprites: &[String],
+    quads: &[BakedQuad],
+    gui: GuiTransform,
+    tint: u32,
+) -> Image {
     let n = ICON_PX as usize;
     let s = ICON_PX as f32;
     let mut rgba = vec![0u8; n * n * 4];
@@ -129,7 +165,11 @@ fn render_3d(textures: &mut Textures, sprites: &[String], quads: &[BakedQuad], g
         let p = q.pos.map(|p| pose(p, &gui));
         let e1 = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
         let e2 = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
-        let nrm = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        let nrm = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
         let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
         if len < 1e-9 || nrm[2] / len <= 1e-4 {
             continue; // Facing away, like vanilla's back-face culling.
@@ -144,25 +184,63 @@ fn render_3d(textures: &mut Textures, sprites: &[String], quads: &[BakedQuad], g
             0.6
         };
         let color = if q.tint { tint } else { 0xFFFFFF };
-        let mul: [f32; 3] = std::array::from_fn(|c| ((color >> (16 - 8 * c)) & 0xFF) as f32 / 255.0 * shade);
-        let Some(tex) = sprites.get(q.sprite as usize).and_then(|id| textures.get(id)) else { continue };
+        let mul: [f32; 3] =
+            std::array::from_fn(|c| ((color >> (16 - 8 * c)) & 0xFF) as f32 / 255.0 * shade);
+        let Some(tex) = sprites
+            .get(q.sprite as usize)
+            .and_then(|id| textures.get(id))
+        else {
+            continue;
+        };
         let screen = p.map(|v| [s / 2.0 + v[0] * s, s / 2.0 - v[1] * s, v[2]]);
         for tri in [[0, 1, 2], [0, 2, 3]] {
-            raster(&mut rgba, &mut depth, n, tri.map(|i| screen[i]), tri.map(|i| q.uv[i]), tex, mul);
+            raster(
+                &mut rgba,
+                &mut depth,
+                n,
+                tri.map(|i| screen[i]),
+                tri.map(|i| q.uv[i]),
+                tex,
+                mul,
+            );
         }
     }
-    Image { width: ICON_PX, height: ICON_PX, rgba }
+    Image {
+        width: ICON_PX,
+        height: ICON_PX,
+        rgba,
+    }
 }
 
-fn raster(rgba: &mut [u8], depth: &mut [f32], n: usize, p: [[f32; 3]; 3], uv: [[f32; 2]; 3], tex: &Image, mul: [f32; 3]) {
-    let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+fn raster(
+    rgba: &mut [u8],
+    depth: &mut [f32],
+    n: usize,
+    p: [[f32; 3]; 3],
+    uv: [[f32; 2]; 3],
+    tex: &Image,
+    mul: [f32; 3],
+) {
+    let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| {
+        (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+    };
     let area = edge(p[0], p[1], p[2][0], p[2][1]);
     if area.abs() < 1e-9 {
         return;
     }
-    let min_x = p.iter().map(|v| v[0]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
+    let min_x = p
+        .iter()
+        .map(|v| v[0])
+        .fold(f32::MAX, f32::min)
+        .floor()
+        .max(0.0) as usize;
     let max_x = (p.iter().map(|v| v[0]).fold(f32::MIN, f32::max).ceil() as usize).min(n);
-    let min_y = p.iter().map(|v| v[1]).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
+    let min_y = p
+        .iter()
+        .map(|v| v[1])
+        .fold(f32::MAX, f32::min)
+        .floor()
+        .max(0.0) as usize;
     let max_y = (p.iter().map(|v| v[1]).fold(f32::MIN, f32::max).ceil() as usize).min(n);
     let (tw, th) = (tex.width as f32, tex.height as f32);
     for y in min_y..max_y {

@@ -22,7 +22,14 @@ pub enum Dir {
 }
 
 impl Dir {
-    pub const ALL: [Dir; 6] = [Dir::Down, Dir::Up, Dir::North, Dir::South, Dir::West, Dir::East];
+    pub const ALL: [Dir; 6] = [
+        Dir::Down,
+        Dir::Up,
+        Dir::North,
+        Dir::South,
+        Dir::West,
+        Dir::East,
+    ];
 
     pub fn normal(self) -> [i32; 3] {
         match self {
@@ -156,7 +163,10 @@ pub enum ItemModel {
     /// Drawn flat: texture ids of `layer0`, `layer1`, ...
     Flat(Vec<String>),
     /// A 3D model posed by its `display.gui` transform. Quad sprites index `Baker::sprites`.
-    Model { quads: Vec<BakedQuad>, gui: GuiTransform },
+    Model {
+        quads: Vec<BakedQuad>,
+        gui: GuiTransform,
+    },
 }
 
 /// How a model is posed in inventory slots (`ItemTransform`).
@@ -169,14 +179,21 @@ pub struct GuiTransform {
 
 fn arr3(j: Option<&Json>) -> Option<[f32; 3]> {
     let a = j?.as_array()?;
-    Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32])
+    Some([
+        a.first()?.as_f64()? as f32,
+        a.get(1)?.as_f64()? as f32,
+        a.get(2)?.as_f64()? as f32,
+    ])
 }
 
 fn parse_model(text: &str) -> Option<RawModel> {
     let j = Json::parse(text).ok()?;
     let parent = j.get("parent").and_then(Json::as_str).map(str::to_owned);
     let textures = match j.get("textures") {
-        Some(Json::Object(t)) => t.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect(),
+        Some(Json::Object(t)) => t
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect(),
         _ => Vec::new(),
     };
     let elements = j.get("elements").and_then(Json::as_array).map(|els| {
@@ -190,23 +207,43 @@ fn parse_model(text: &str) -> Option<RawModel> {
                             _ => 2,
                         };
                         let rescale = matches!(r.get("rescale"), Some(Json::Bool(true)));
-                        Some((arr3(r.get("origin"))?, axis, r.get("angle")?.as_f64()? as f32, rescale))
+                        Some((
+                            arr3(r.get("origin"))?,
+                            axis,
+                            r.get("angle")?.as_f64()? as f32,
+                            rescale,
+                        ))
                     });
                     let faces = match e.get("faces") {
                         Some(Json::Object(f)) => f
                             .iter()
                             .filter_map(|(k, v)| {
                                 let uv = v.get("uv").and_then(Json::as_array).and_then(|a| {
-                                    Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32, a.get(3)?.as_f64()? as f32])
+                                    Some([
+                                        a.first()?.as_f64()? as f32,
+                                        a.get(1)?.as_f64()? as f32,
+                                        a.get(2)?.as_f64()? as f32,
+                                        a.get(3)?.as_f64()? as f32,
+                                    ])
                                 });
                                 Some((
                                     Dir::parse(k)?,
                                     Face {
                                         uv,
                                         texture: v.get("texture")?.as_str()?.to_owned(),
-                                        cull: v.get("cullface").and_then(Json::as_str).and_then(Dir::parse),
-                                        rotation: v.get("rotation").and_then(Json::as_f64).unwrap_or(0.0) as i32,
-                                        tint: v.get("tintindex").and_then(Json::as_f64).is_some_and(|t| t >= 0.0),
+                                        cull: v
+                                            .get("cullface")
+                                            .and_then(Json::as_str)
+                                            .and_then(Dir::parse),
+                                        rotation: v
+                                            .get("rotation")
+                                            .and_then(Json::as_f64)
+                                            .unwrap_or(0.0)
+                                            as i32,
+                                        tint: v
+                                            .get("tintindex")
+                                            .and_then(Json::as_f64)
+                                            .is_some_and(|t| t >= 0.0),
                                     },
                                 ))
                             })
@@ -224,12 +261,20 @@ fn parse_model(text: &str) -> Option<RawModel> {
                 .collect(),
         )
     });
-    let gui = j.get("display").and_then(|d| d.get("gui")).map(|g| GuiTransform {
-        rotation: arr3(g.get("rotation")).unwrap_or([0.0; 3]),
-        translation: arr3(g.get("translation")).unwrap_or([0.0; 3]),
-        scale: arr3(g.get("scale")).unwrap_or([1.0; 3]),
-    });
-    Some(RawModel { parent, textures, elements, gui })
+    let gui = j
+        .get("display")
+        .and_then(|d| d.get("gui"))
+        .map(|g| GuiTransform {
+            rotation: arr3(g.get("rotation")).unwrap_or([0.0; 3]),
+            translation: arr3(g.get("translation")).unwrap_or([0.0; 3]),
+            scale: arr3(g.get("scale")).unwrap_or([1.0; 3]),
+        });
+    Some(RawModel {
+        parent,
+        textures,
+        elements,
+        gui,
+    })
 }
 
 // ---- Blockstate JSON ----
@@ -251,7 +296,9 @@ enum Cond {
 
 impl Cond {
     fn parse(j: Option<&Json>) -> Cond {
-        let Some(Json::Object(o)) = j else { return Cond::Always };
+        let Some(Json::Object(o)) = j else {
+            return Cond::Always;
+        };
         if let Some(list) = j.and_then(|j| j.get("OR")).and_then(Json::as_array) {
             return Cond::Or(list.iter().map(|c| Cond::parse(Some(c))).collect());
         }
@@ -276,7 +323,11 @@ impl Cond {
     fn matches(&self, props: &[(&str, &str)]) -> bool {
         match self {
             Cond::Always => true,
-            Cond::All(list) => list.iter().all(|(k, vals)| props.iter().any(|(pk, pv)| pk == k && vals.iter().any(|v| v == pv))),
+            Cond::All(list) => list.iter().all(|(k, vals)| {
+                props
+                    .iter()
+                    .any(|(pk, pv)| pk == k && vals.iter().any(|v| v == pv))
+            }),
             Cond::Or(c) => c.iter().any(|c| c.matches(props)),
             Cond::And(c) => c.iter().all(|c| c.matches(props)),
         }
@@ -310,7 +361,10 @@ fn parse_blockstate(text: &str) -> Option<BlockStateDef> {
                 let conds = key
                     .split(',')
                     .filter(|s| !s.is_empty())
-                    .filter_map(|kv| kv.split_once('=').map(|(a, b)| (a.to_owned(), b.to_owned())))
+                    .filter_map(|kv| {
+                        kv.split_once('=')
+                            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+                    })
                     .collect();
                 Some((conds, first_variant(v)?))
             })
@@ -319,7 +373,10 @@ fn parse_blockstate(text: &str) -> Option<BlockStateDef> {
     }
     let parts = j.get("multipart")?.as_array()?;
     Some(BlockStateDef::Multipart(
-        parts.iter().filter_map(|p| Some((Cond::parse(p.get("when")), first_variant(p.get("apply")?)?))).collect(),
+        parts
+            .iter()
+            .filter_map(|p| Some((Cond::parse(p.get("when")), first_variant(p.get("apply")?)?)))
+            .collect(),
     ))
 }
 
@@ -404,7 +461,13 @@ fn default_uv(d: Dir, from: [f32; 3], to: [f32; 3]) -> [f32; 4] {
 
 impl<'a> Baker<'a> {
     pub fn new(assets: &'a Assets) -> Baker<'a> {
-        let mut b = Baker { assets, models: HashMap::new(), sprites: Vec::new(), sprite_index: HashMap::new(), missing_models: 0 };
+        let mut b = Baker {
+            assets,
+            models: HashMap::new(),
+            sprites: Vec::new(),
+            sprite_index: HashMap::new(),
+            missing_models: 0,
+        };
         b.sprite("minecraft:missingno"); // index 0
         b
     }
@@ -454,7 +517,10 @@ impl<'a> Baker<'a> {
         Some((textures, elements.unwrap_or_default()))
     }
 
-    fn resolve_texture<'t>(textures: &'t HashMap<String, String>, mut t: &'t str) -> Option<String> {
+    fn resolve_texture<'t>(
+        textures: &'t HashMap<String, String>,
+        mut t: &'t str,
+    ) -> Option<String> {
         for _ in 0..8 {
             match t.strip_prefix('#') {
                 Some(var) => t = textures.get(var)?,
@@ -473,7 +539,13 @@ impl<'a> Baker<'a> {
         self.bake_elements(&textures, &elements, rot, out);
     }
 
-    fn bake_elements(&mut self, textures: &HashMap<String, String>, elements: &[Element], rot: Mat3, out: &mut Vec<BakedQuad>) {
+    fn bake_elements(
+        &mut self,
+        textures: &HashMap<String, String>,
+        elements: &[Element],
+        rot: Mat3,
+        out: &mut Vec<BakedQuad>,
+    ) {
         let center = [0.5; 3];
         let apply = |p: [f32; 3]| {
             let r = mul_v(&rot, [p[0] - center[0], p[1] - center[1], p[2] - center[2]]);
@@ -487,13 +559,18 @@ impl<'a> Baker<'a> {
                 };
                 let corners = face_corners(*dir);
                 let mut pos = corners.map(|c| {
-                    let p: [f32; 3] = std::array::from_fn(|i| if c[i] { el.to[i] } else { el.from[i] } / 16.0);
+                    let p: [f32; 3] =
+                        std::array::from_fn(|i| if c[i] { el.to[i] } else { el.from[i] } / 16.0);
                     p
                 });
                 if let Some((origin, axis, angle, rescale)) = el.rotation {
                     let m = rot_axis(axis, angle);
                     let o = origin.map(|v| v / 16.0);
-                    let scale = if rescale { 1.0 / angle.to_radians().cos() } else { 1.0 };
+                    let scale = if rescale {
+                        1.0 / angle.to_radians().cos()
+                    } else {
+                        1.0
+                    };
                     for p in pos.iter_mut() {
                         let mut r = mul_v(&m, [p[0] - o[0], p[1] - o[1], p[2] - o[2]]);
                         for (i, c) in r.iter_mut().enumerate() {
@@ -558,13 +635,20 @@ impl<'a> Baker<'a> {
             }
         }
         if generated {
-            let layers: Vec<String> = (0..5).map_while(|i| Self::resolve_texture(&textures, &format!("#layer{i}"))).map(|t| texture_id(&t)).collect();
+            let layers: Vec<String> = (0..5)
+                .map_while(|i| Self::resolve_texture(&textures, &format!("#layer{i}")))
+                .map(|t| texture_id(&t))
+                .collect();
             return (!layers.is_empty()).then_some(ItemModel::Flat(layers));
         }
         if let Some(els) = elements.filter(|e| !e.is_empty()) {
             let mut quads = Vec::new();
             self.bake_elements(&textures, &els, rot_axis(0, 0.0), &mut quads);
-            let gui = gui.unwrap_or(GuiTransform { rotation: [0.0; 3], translation: [0.0; 3], scale: [1.0; 3] });
+            let gui = gui.unwrap_or(GuiTransform {
+                rotation: [0.0; 3],
+                translation: [0.0; 3],
+                scale: [1.0; 3],
+            });
             return Some(ItemModel::Model { quads, gui });
         }
         // Chests, beds, banners, shields and heads are drawn by code; show their particle texture.
@@ -585,14 +669,25 @@ impl<'a> Baker<'a> {
                     .and_then(|b| parse_blockstate(&String::from_utf8_lossy(&b)))
             });
             let props: Vec<(&str, &str)> = state.properties().collect();
-            let mut baked = BakedState { quads: Vec::new(), fluid: fluid_of(name, &props) };
+            let mut baked = BakedState {
+                quads: Vec::new(),
+                fluid: fluid_of(name, &props),
+            };
             let variants: Vec<Variant> = match def {
                 Some(BlockStateDef::Variants(list)) => list
                     .iter()
-                    .find(|(conds, _)| conds.iter().all(|(k, v)| props.iter().any(|(pk, pv)| pk == k && pv == v)))
+                    .find(|(conds, _)| {
+                        conds
+                            .iter()
+                            .all(|(k, v)| props.iter().any(|(pk, pv)| pk == k && pv == v))
+                    })
                     .map(|(_, v)| vec![v.clone()])
                     .unwrap_or_default(),
-                Some(BlockStateDef::Multipart(parts)) => parts.iter().filter(|(c, _)| c.matches(&props)).map(|(_, v)| v.clone()).collect(),
+                Some(BlockStateDef::Multipart(parts)) => parts
+                    .iter()
+                    .filter(|(c, _)| c.matches(&props))
+                    .map(|(_, v)| v.clone())
+                    .collect(),
                 None => Vec::new(),
             };
             for v in &variants {
@@ -605,11 +700,19 @@ impl<'a> Baker<'a> {
 }
 
 fn fluid_of(name: &str, props: &[(&str, &str)]) -> Option<(Fluid, u8)> {
-    let level = || props.iter().find(|(k, _)| *k == "level").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let level = || {
+        props
+            .iter()
+            .find(|(k, _)| *k == "level")
+            .and_then(|(_, v)| v.parse().ok())
+            .unwrap_or(0)
+    };
     match name {
         "water" => Some((Fluid::Water, level())),
         "lava" => Some((Fluid::Lava, level())),
-        "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" | "bubble_column" => Some((Fluid::Water, 0)),
+        "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" | "bubble_column" => {
+            Some((Fluid::Water, 0))
+        }
         _ if props.contains(&("waterlogged", "true")) => Some((Fluid::Water, 0)),
         _ => None,
     }
@@ -618,8 +721,10 @@ fn fluid_of(name: &str, props: &[(&str, &str)]) -> Option<(Fluid, u8)> {
 /// Tint source for a block's tinted faces (vanilla `BlockColors`).
 pub fn tint_of(state: BlockState) -> Tint {
     match state.name() {
-        "grass_block" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "potted_fern" | "sugar_cane" => Tint::Grass,
-        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves" | "mangrove_leaves" | "vine" => Tint::Foliage,
+        "grass_block" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "potted_fern"
+        | "sugar_cane" => Tint::Grass,
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
+        | "mangrove_leaves" | "vine" => Tint::Foliage,
         "birch_leaves" => Tint::Fixed(0x80A755),
         "spruce_leaves" => Tint::Fixed(0x619961),
         "lily_pad" => Tint::Fixed(0x208030),
@@ -630,11 +735,17 @@ pub fn tint_of(state: BlockState) -> Tint {
             Tint::Fixed(((age * 32) << 16) | ((255 - age * 8) << 8) | (age * 4))
         }
         "redstone_wire" => {
-            let p: f32 = state.get("power").and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.0) / 15.0;
+            let p: f32 = state
+                .get("power")
+                .and_then(|a| a.parse::<f32>().ok())
+                .unwrap_or(0.0)
+                / 15.0;
             let r = p * 0.6 + if p > 0.0 { 0.4 } else { 0.3 };
             let g = (p * p * 0.7 - 0.5).clamp(0.0, 1.0);
             let b = (p * p * 0.6 - 0.7).clamp(0.0, 1.0);
-            Tint::Fixed((((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8) | (b * 255.0) as u32)
+            Tint::Fixed(
+                (((r * 255.0) as u32) << 16) | (((g * 255.0) as u32) << 8) | (b * 255.0) as u32,
+            )
         }
         _ => Tint::None,
     }
@@ -649,17 +760,25 @@ mod tests {
         // y=90 turns a north face to the east (clockwise seen from above).
         let rot = mul_m(&rot_axis(1, -90.0), &rot_axis(0, 0.0));
         let n = Dir::North.normal();
-        assert_eq!(Dir::from_vec(mul_v(&rot, [n[0] as f32, n[1] as f32, n[2] as f32])), Dir::East);
+        assert_eq!(
+            Dir::from_vec(mul_v(&rot, [n[0] as f32, n[1] as f32, n[2] as f32])),
+            Dir::East
+        );
         // x=90 is Rx(-90°) (vanilla `rotateYXZ(-y, -x, 0)`): the top face turns north. This is
         // how oak_log axis=z gets its end texture facing along z.
         let rot = rot_axis(0, -90.0);
         let u = Dir::Up.normal();
-        assert_eq!(Dir::from_vec(mul_v(&rot, [u[0] as f32, u[1] as f32, u[2] as f32])), Dir::North);
+        assert_eq!(
+            Dir::from_vec(mul_v(&rot, [u[0] as f32, u[1] as f32, u[2] as f32])),
+            Dir::North
+        );
     }
 
     #[test]
     fn multipart_conditions() {
-        let c = Cond::parse(Some(&Json::parse(r#"{"OR":[{"north":"side|up"},{"east":"none","west":"none"}]}"#).unwrap()));
+        let c = Cond::parse(Some(
+            &Json::parse(r#"{"OR":[{"north":"side|up"},{"east":"none","west":"none"}]}"#).unwrap(),
+        ));
         assert!(c.matches(&[("north", "up"), ("east", "side"), ("west", "side")]));
         assert!(c.matches(&[("north", "none"), ("east", "none"), ("west", "none")]));
         assert!(!c.matches(&[("north", "none"), ("east", "side"), ("west", "none")]));
@@ -667,7 +786,13 @@ mod tests {
 
     #[test]
     fn default_uvs() {
-        assert_eq!(default_uv(Dir::Up, [0.0; 3], [16.0; 3]), [0.0, 0.0, 16.0, 16.0]);
-        assert_eq!(default_uv(Dir::North, [0.0, 0.0, 0.0], [16.0, 8.0, 16.0]), [0.0, 8.0, 16.0, 16.0]);
+        assert_eq!(
+            default_uv(Dir::Up, [0.0; 3], [16.0; 3]),
+            [0.0, 0.0, 16.0, 16.0]
+        );
+        assert_eq!(
+            default_uv(Dir::North, [0.0, 0.0, 0.0], [16.0, 8.0, 16.0]),
+            [0.0, 8.0, 16.0, 16.0]
+        );
     }
 }

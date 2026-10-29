@@ -65,8 +65,8 @@ const SPRITES: &[(&str, Option<(f32, f32)>)] = &[
 
 /// Legacy § color codes 0-f.
 const COLORS: [Argb; 16] = [
-    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA, 0x555555, 0x5555FF, 0x55FF55, 0x55FFFF,
-    0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+    0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA, 0x555555,
+    0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
 ];
 
 pub struct Gfx {
@@ -80,16 +80,33 @@ impl Gfx {
     pub fn load(assets: &Assets, r: &mut Renderer) -> Result<Gfx, String> {
         let white = r.upload(1, 1, &[255, 255, 255, 255]);
         let font = assets.font()?;
-        let font_pages = font.pages.iter().map(|p| r.upload(p.width, p.height, &p.rgba)).collect();
+        let font_pages = font
+            .pages
+            .iter()
+            .map(|p| r.upload(p.width, p.height, &p.rgba))
+            .collect();
         let mut sprites = HashMap::new();
         for (name, logical) in SPRITES {
             if let Some(img) = assets.texture(name) {
                 let tex = r.upload(img.width, img.height, &img.rgba);
                 let (w, h) = logical.unwrap_or((img.width as f32, img.height as f32));
-                sprites.insert(*name, Sprite { tex, w, h, slice: assets.nine_slice(name) });
+                sprites.insert(
+                    *name,
+                    Sprite {
+                        tex,
+                        w,
+                        h,
+                        slice: assets.nine_slice(name),
+                    },
+                );
             }
         }
-        Ok(Gfx { white, font, font_pages, sprites })
+        Ok(Gfx {
+            white,
+            font,
+            font_pages,
+            sprites,
+        })
     }
 
     pub fn sprite(&self, name: &str) -> Option<Sprite> {
@@ -97,21 +114,62 @@ impl Gfx {
     }
 
     pub fn upload_image(r: &mut Renderer, img: &Image, logical: f32) -> Sprite {
-        Sprite { tex: r.upload(img.width, img.height, &img.rgba), w: logical, h: logical, slice: None }
+        Sprite {
+            tex: r.upload(img.width, img.height, &img.rgba),
+            w: logical,
+            h: logical,
+            slice: None,
+        }
     }
 
     pub fn fill(&self, d: &mut DrawList, x: f32, y: f32, w: f32, h: f32, c: Argb) {
         d.rect(self.white, x, y, w, h, [0.0, 0.0], [1.0, 1.0], rgba(c));
     }
 
-    pub fn gradient(&self, d: &mut DrawList, x: f32, y: f32, w: f32, h: f32, top: Argb, bottom: Argb) {
+    pub fn gradient(
+        &self,
+        d: &mut DrawList,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        top: Argb,
+        bottom: Argb,
+    ) {
         let (t, b) = (rgba(top), rgba(bottom));
-        d.quad4(self.white, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], [[0.0; 2]; 4], [t, t, b, b]);
+        d.quad4(
+            self.white,
+            [[x, y], [x + w, y], [x + w, y + h], [x, y + h]],
+            [[0.0; 2]; 4],
+            [t, t, b, b],
+        );
     }
 
     /// Draw a sprite region: source rect in the sprite's logical pixels.
-    pub fn blit_region(&self, d: &mut DrawList, s: Sprite, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32, c: Argb) {
-        d.rect(s.tex, x, y, w, h, [sx / s.w, sy / s.h], [(sx + sw) / s.w, (sy + sh) / s.h], rgba(c));
+    pub fn blit_region(
+        &self,
+        d: &mut DrawList,
+        s: Sprite,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        sx: f32,
+        sy: f32,
+        sw: f32,
+        sh: f32,
+        c: Argb,
+    ) {
+        d.rect(
+            s.tex,
+            x,
+            y,
+            w,
+            h,
+            [sx / s.w, sy / s.h],
+            [(sx + sw) / s.w, (sy + sh) / s.h],
+            rgba(c),
+        );
     }
 
     pub fn blit(&self, d: &mut DrawList, name: &str, x: f32, y: f32, w: f32, h: f32) {
@@ -129,15 +187,33 @@ impl Gfx {
     }
 
     /// Nine-slice with tiled (not stretched) edges and center, like `GuiGraphics.blitNineSliced`.
-    pub fn nine_slice(&self, d: &mut DrawList, s: Sprite, n: NineSlice, x: f32, y: f32, w: f32, h: f32, c: Argb) {
+    pub fn nine_slice(
+        &self,
+        d: &mut DrawList,
+        s: Sprite,
+        n: NineSlice,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        c: Argb,
+    ) {
         let b = n.border as f32;
         let (sw, sh) = (n.width as f32, n.height as f32);
         let bx = b.min(w / 2.0);
         let by = b.min(h / 2.0);
         let (cw, ch) = (sw - 2.0 * b, sh - 2.0 * b);
         // Columns: (dest x, dest w, source x, source w for tiling)
-        let cols = [(x, bx, 0.0, bx), (x + bx, w - 2.0 * bx, b, cw), (x + w - bx, bx, sw - bx, bx)];
-        let rows = [(y, by, 0.0, by), (y + by, h - 2.0 * by, b, ch), (y + h - by, by, sh - by, by)];
+        let cols = [
+            (x, bx, 0.0, bx),
+            (x + bx, w - 2.0 * bx, b, cw),
+            (x + w - bx, bx, sw - bx, bx),
+        ];
+        let rows = [
+            (y, by, 0.0, by),
+            (y + by, h - 2.0 * by, b, ch),
+            (y + h - by, by, sh - by, by),
+        ];
         for (dx, dw, srcx, srcw) in cols {
             for (dy, dh, srcy, srch) in rows {
                 if dw <= 0.0 || dh <= 0.0 || srcw <= 0.0 || srch <= 0.0 {
@@ -163,7 +239,16 @@ impl Gfx {
     pub fn dirt(&self, d: &mut DrawList, x: f32, y: f32, w: f32, h: f32, shade: u8) {
         if let Some(s) = self.sprite("gui/options_background") {
             let c = [shade, shade, shade, 255];
-            d.rect(s.tex, x, y, w, h, [x / 32.0, y / 32.0], [(x + w) / 32.0, (y + h) / 32.0], c);
+            d.rect(
+                s.tex,
+                x,
+                y,
+                w,
+                h,
+                [x / 32.0, y / 32.0],
+                [(x + w) / 32.0, (y + h) / 32.0],
+                c,
+            );
         } else {
             let v = shade as u32;
             self.fill(d, x, y, w, h, 0xFF000000 | v << 16 | v << 8 | v);
@@ -175,7 +260,16 @@ impl Gfx {
     }
 
     /// Draw text; returns the advance. `transform` maps GUI points (for rotated splash text).
-    fn text_impl(&self, d: &mut DrawList, s: &str, x: f32, y: f32, color: Argb, shadow: bool, transform: &dyn Fn([f32; 2]) -> [f32; 2]) -> f32 {
+    fn text_impl(
+        &self,
+        d: &mut DrawList,
+        s: &str,
+        x: f32,
+        y: f32,
+        color: Argb,
+        shadow: bool,
+        transform: &dyn Fn([f32; 2]) -> [f32; 2],
+    ) -> f32 {
         let alpha = color & 0xFF000000;
         let alpha = if alpha == 0 { 0xFF000000 } else { alpha };
         let pass = |d: &mut DrawList, ox: f32, oy: f32, dim: bool| -> f32 {
@@ -197,7 +291,10 @@ impl Gfx {
                 if ch != ' ' {
                     if let Some(g) = self.font.glyph(ch) {
                         let page = self.font_pages[g.page];
-                        let (pw, ph) = (self.font.pages[g.page].width as f32, self.font.pages[g.page].height as f32);
+                        let (pw, ph) = (
+                            self.font.pages[g.page].width as f32,
+                            self.font.pages[g.page].height as f32,
+                        );
                         let (gx, gy) = (pen + ox, y + oy + g.y_offset);
                         let (gw, gh) = (g.cell_w as f32 * g.scale, g.cell_h as f32 * g.scale);
                         let c = if dim { (col & 0xFCFCFC) >> 2 } else { col };
@@ -205,8 +302,18 @@ impl Gfx {
                         let uv1 = [(g.u + g.cell_w) as f32 / pw, (g.v + g.cell_h) as f32 / ph];
                         d.quad(
                             page,
-                            [transform([gx, gy]), transform([gx + gw, gy]), transform([gx + gw, gy + gh]), transform([gx, gy + gh])],
-                            [[uv0[0], uv0[1]], [uv1[0], uv0[1]], [uv1[0], uv1[1]], [uv0[0], uv1[1]]],
+                            [
+                                transform([gx, gy]),
+                                transform([gx + gw, gy]),
+                                transform([gx + gw, gy + gh]),
+                                transform([gx, gy + gh]),
+                            ],
+                            [
+                                [uv0[0], uv0[1]],
+                                [uv1[0], uv0[1]],
+                                [uv1[0], uv1[1]],
+                                [uv0[0], uv1[1]],
+                            ],
                             rgba(alpha | c),
                         );
                     }
@@ -234,7 +341,15 @@ impl Gfx {
         self.text(d, s, (cx - w / 2.0).floor(), y, color);
     }
 
-    pub fn text_transformed(&self, d: &mut DrawList, s: &str, x: f32, y: f32, color: Argb, t: &dyn Fn([f32; 2]) -> [f32; 2]) {
+    pub fn text_transformed(
+        &self,
+        d: &mut DrawList,
+        s: &str,
+        x: f32,
+        y: f32,
+        color: Argb,
+        t: &dyn Fn([f32; 2]) -> [f32; 2],
+    ) {
         self.text_impl(d, s, x, y, color, true, t);
     }
 

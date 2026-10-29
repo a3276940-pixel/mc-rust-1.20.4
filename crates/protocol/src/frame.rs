@@ -75,7 +75,9 @@ impl FrameReader {
         let mut len: usize = 0;
         let mut hdr = 0;
         loop {
-            let Some(&b) = avail.get(hdr) else { return Ok(None) };
+            let Some(&b) = avail.get(hdr) else {
+                return Ok(None);
+            };
             len |= ((b & 0x7F) as usize) << (7 * hdr);
             hdr += 1;
             if b & 0x80 == 0 {
@@ -108,7 +110,9 @@ impl FrameReader {
     }
 
     fn decode_payload(&self, frame: &[u8]) -> io::Result<Vec<u8>> {
-        let Some(threshold) = self.threshold else { return Ok(frame.to_vec()) };
+        let Some(threshold) = self.threshold else {
+            return Ok(frame.to_vec());
+        };
         let mut r = Reader::new(frame);
         let data_len = r.varint().map_err(invalid)?;
         let rest = r.rest();
@@ -122,7 +126,10 @@ impl FrameReader {
         let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(rest, data_len as usize)
             .map_err(|e| invalid(ProtoError::Compression(format!("{:?}", e.status))))?;
         if out.len() != data_len as usize {
-            return Err(invalid(format!("decompressed {} bytes, header said {data_len}", out.len())));
+            return Err(invalid(format!(
+                "decompressed {} bytes, header said {data_len}",
+                out.len()
+            )));
         }
         Ok(out)
     }
@@ -136,7 +143,10 @@ impl FrameReader {
             }
             let n = src.read(&mut chunk)?;
             if n == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed",
+                ));
             }
             self.feed(&chunk[..n]);
         }
@@ -228,7 +238,13 @@ mod tests {
         let small = b"hello".to_vec();
         let big: Vec<u8> = (0..5000u32).map(|i| (i % 7) as u8).collect();
 
-        assert_eq!(pipe(&mut w, &mut r, 0x10, &small), RawPacket { id: 0x10, body: small.clone() });
+        assert_eq!(
+            pipe(&mut w, &mut r, 0x10, &small),
+            RawPacket {
+                id: 0x10,
+                body: small.clone()
+            }
+        );
 
         w.set_compression(256);
         r.set_compression(256);
@@ -236,7 +252,13 @@ mod tests {
         let enc = w.encode(0x25, &big);
         assert!(enc.len() < big.len() / 4, "big packet should compress");
         r.feed(&enc);
-        assert_eq!(r.try_next().unwrap().unwrap(), RawPacket { id: 0x25, body: big.clone() });
+        assert_eq!(
+            r.try_next().unwrap().unwrap(),
+            RawPacket {
+                id: 0x25,
+                body: big.clone()
+            }
+        );
 
         let secret = [0x42; 16];
         w.enable_encryption(&secret);

@@ -17,7 +17,9 @@ impl Packet for StatusResponse {
         w.string(&self.json);
     }
     fn decode(r: &mut Reader) -> Result<Self> {
-        Ok(StatusResponse { json: r.string(32767)? })
+        Ok(StatusResponse {
+            json: r.string(32767)?,
+        })
     }
 }
 
@@ -34,7 +36,9 @@ mod tests {
     fn round_trips() {
         round_trip(StatusRequest);
         round_trip(PingRequest(-123456789));
-        round_trip(StatusResponse { json: r#"{"version":{"name":"1.20.4","protocol":765}}"#.into() });
+        round_trip(StatusResponse {
+            json: r#"{"version":{"name":"1.20.4","protocol":765}}"#.into(),
+        });
         round_trip(PongResponse(42));
     }
 }

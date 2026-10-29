@@ -24,14 +24,20 @@ struct ObjectStore {
 
 impl ObjectStore {
     fn open(root: &Path, index: &str) -> Option<ObjectStore> {
-        let text = std::fs::read_to_string(root.join("indexes").join(format!("{index}.json"))).ok()?;
+        let text =
+            std::fs::read_to_string(root.join("indexes").join(format!("{index}.json"))).ok()?;
         let json = Json::parse(&text).ok()?;
-        let Some(Json::Object(objects)) = json.get("objects") else { return None };
+        let Some(Json::Object(objects)) = json.get("objects") else {
+            return None;
+        };
         let hashes = objects
             .iter()
             .filter_map(|(k, v)| Some((k.clone(), v.get("hash")?.as_str()?.to_owned())))
             .collect();
-        Some(ObjectStore { root: root.to_owned(), hashes })
+        Some(ObjectStore {
+            root: root.to_owned(),
+            hashes,
+        })
     }
 
     fn read(&self, resource: &str) -> Option<Vec<u8>> {
@@ -107,11 +113,17 @@ impl Assets {
             return None;
         }
         let n = |k: &str| s.get(k).and_then(Json::as_f64).map(|v| v as u32);
-        Some(NineSlice { width: n("width")?, height: n("height")?, border: n("border")? })
+        Some(NineSlice {
+            width: n("width")?,
+            height: n("height")?,
+            border: n("border")?,
+        })
     }
 
     pub fn lang(&self) -> Result<Lang, String> {
-        let bytes = self.read("assets/minecraft/lang/en_us.json").ok_or("en_us.json missing")?;
+        let bytes = self
+            .read("assets/minecraft/lang/en_us.json")
+            .ok_or("en_us.json missing")?;
         Lang::parse(&String::from_utf8_lossy(&bytes))
     }
 
@@ -121,14 +133,23 @@ impl Assets {
 
     pub fn splashes(&self) -> Vec<String> {
         self.read("assets/minecraft/texts/splashes.txt")
-            .map(|b| String::from_utf8_lossy(&b).lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect())
+            .map(|b| {
+                String::from_utf8_lossy(&b)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
 
 /// Default location of the user's 1.20.4 jar on desktop.
 pub fn default_jar_path() -> Option<PathBuf> {
-    let p = minecraft_dir()?.join("versions").join("1.20.4").join("1.20.4.jar");
+    let p = minecraft_dir()?
+        .join("versions")
+        .join("1.20.4")
+        .join("1.20.4.jar");
     p.exists().then_some(p)
 }
 
@@ -165,7 +186,14 @@ mod tests {
         assert!(font.glyph('Ж').is_some(), "Cyrillic from nonlatin_european");
         let button = a.texture("gui/sprites/widget/button").unwrap();
         assert_eq!((button.width, button.height), (200, 20));
-        assert_eq!(a.nine_slice("gui/sprites/widget/button"), Some(NineSlice { width: 200, height: 20, border: 3 }));
+        assert_eq!(
+            a.nine_slice("gui/sprites/widget/button"),
+            Some(NineSlice {
+                width: 200,
+                height: 20,
+                border: 3
+            })
+        );
         assert!(a.is_placeholder("gui/title/background/panorama_0"));
         assert!(a.splashes().len() > 100);
     }

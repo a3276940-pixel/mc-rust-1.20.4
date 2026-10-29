@@ -19,7 +19,11 @@ impl fmt::Debug for Image {
 
 impl Image {
     pub fn new(width: u32, height: u32) -> Image {
-        Image { width, height, rgba: vec![0; (width * height * 4) as usize] }
+        Image {
+            width,
+            height,
+            rgba: vec![0; (width * height * 4) as usize],
+        }
     }
 
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
@@ -55,7 +59,9 @@ pub fn decode(data: &[u8]) -> Result<Image, PngError> {
     while p + 8 <= data.len() {
         let len = u32::from_be_bytes(data[p..p + 4].try_into().unwrap()) as usize;
         let kind = &data[p + 4..p + 8];
-        let body = data.get(p + 8..p + 8 + len).ok_or_else(|| PngError("truncated chunk".into()))?;
+        let body = data
+            .get(p + 8..p + 8 + len)
+            .ok_or_else(|| PngError("truncated chunk".into()))?;
         match kind {
             b"IHDR" => {
                 if len < 13 {
@@ -67,7 +73,12 @@ pub fn decode(data: &[u8]) -> Result<Image, PngError> {
                 color = body[9];
                 interlace = body[12];
             }
-            b"PLTE" => palette = body.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect(),
+            b"PLTE" => {
+                palette = body
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2], 255])
+                    .collect()
+            }
             b"tRNS" => trns = Some(body.to_vec()),
             b"IDAT" => idat.extend_from_slice(body),
             b"IEND" => break,
@@ -102,8 +113,11 @@ pub fn decode(data: &[u8]) -> Result<Image, PngError> {
     let bits_pp = channels * depth as usize;
     let stride = (width as usize * bits_pp).div_ceil(8);
     let bpp = bits_pp.div_ceil(8).max(1);
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, (stride + 1) * height as usize)
-        .map_err(|e| PngError(format!("inflate: {:?}", e.status)))?;
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(
+        &idat,
+        (stride + 1) * height as usize,
+    )
+    .map_err(|e| PngError(format!("inflate: {:?}", e.status)))?;
     if raw.len() < (stride + 1) * height as usize {
         return err("image data too short");
     }
@@ -127,7 +141,11 @@ pub fn decode(data: &[u8]) -> Result<Image, PngError> {
                 3 => ((a as u16 + b as u16) / 2) as u8,
                 4 => {
                     let p = a as i16 + b as i16 - c as i16;
-                    let (pa, pb, pc) = ((p - a as i16).abs(), (p - b as i16).abs(), (p - c as i16).abs());
+                    let (pa, pb, pc) = (
+                        (p - a as i16).abs(),
+                        (p - b as i16).abs(),
+                        (p - c as i16).abs(),
+                    );
                     if pa <= pb && pa <= pc {
                         a
                     } else if pb <= pc {
@@ -162,7 +180,9 @@ pub fn decode(data: &[u8]) -> Result<Image, PngError> {
             let px: [u8; 4] = match color {
                 0 => {
                     let v = sample(x);
-                    let transparent = trns.as_ref().is_some_and(|t| t.len() >= 2 && u16::from_be_bytes([t[0], t[1]]) == v);
+                    let transparent = trns
+                        .as_ref()
+                        .is_some_and(|t| t.len() >= 2 && u16::from_be_bytes([t[0], t[1]]) == v);
                     let g = to8(v);
                     [g, g, g, if transparent { 0 } else { 255 }]
                 }
@@ -181,7 +201,12 @@ pub fn decode(data: &[u8]) -> Result<Image, PngError> {
                     let g = to8(sample(x * 2));
                     [g, g, g, to8(sample(x * 2 + 1))]
                 }
-                _ => [to8(sample(x * 4)), to8(sample(x * 4 + 1)), to8(sample(x * 4 + 2)), to8(sample(x * 4 + 3))],
+                _ => [
+                    to8(sample(x * 4)),
+                    to8(sample(x * 4 + 1)),
+                    to8(sample(x * 4 + 2)),
+                    to8(sample(x * 4 + 3)),
+                ],
             };
             let o = (y * width as usize + x) * 4;
             img.rgba[o..o + 4].copy_from_slice(&px);
@@ -198,7 +223,11 @@ pub fn encode(img: &Image) -> Vec<u8> {
         for &b in data {
             c ^= b as u32;
             for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
             }
         }
         !c
@@ -222,7 +251,11 @@ pub fn encode(img: &Image) -> Vec<u8> {
     ihdr.extend(img.height.to_be_bytes());
     ihdr.extend([8, 6, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+    chunk(
+        &mut out,
+        b"IDAT",
+        &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6),
+    );
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -255,13 +288,21 @@ mod tests {
         chunk(&mut png, b"tRNS", &[0]);
         // Row 0: filter 0, bits 1010101010 -> bytes 0xAA 0x80. Row 1: filter 2 (Up) with zero delta.
         let raw = [0u8, 0xAA, 0x80, 2, 0, 0];
-        chunk(&mut png, b"IDAT", &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6));
+        chunk(
+            &mut png,
+            b"IDAT",
+            &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6),
+        );
         chunk(&mut png, b"IEND", &[]);
         let img = decode(&png).unwrap();
         assert_eq!((img.width, img.height), (10, 2));
         for y in 0..2 {
             for x in 0..10 {
-                let expect = if x % 2 == 0 { [255, 255, 255, 255] } else { [0, 0, 0, 0] };
+                let expect = if x % 2 == 0 {
+                    [255, 255, 255, 255]
+                } else {
+                    [0, 0, 0, 0]
+                };
                 assert_eq!(img.pixel(x, y), expect, "{x},{y}");
             }
         }

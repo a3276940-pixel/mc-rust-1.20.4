@@ -36,7 +36,11 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     let all = (1 << 6) - 1;
     assert_eq!(m.occludes[state("stone")], all);
     assert_eq!(m.occludes[state("grass_block")], all);
-    assert_eq!(m.occludes[state("oak_leaves")], 0, "leaves are cutout and never cull");
+    assert_eq!(
+        m.occludes[state("oak_leaves")],
+        0,
+        "leaves are cutout and never cull"
+    );
     assert_eq!(m.occludes[state("glass")], 0);
     assert_eq!(m.states[state("stone")].quads.len(), 6);
     assert!(m.states[state("air")].quads.is_empty());
@@ -44,11 +48,17 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
     let glass = m.states[state("glass")].quads[0].sprite as usize;
     assert_eq!(m.atlas.layers[glass], Layer::Cutout);
     // Bottom half-slab occludes only downwards.
-    let slab = BlockState::from_name("oak_slab", &[("type", "bottom")]).unwrap().0 as usize;
+    let slab = BlockState::from_name("oak_slab", &[("type", "bottom")])
+        .unwrap()
+        .0 as usize;
     assert_eq!(m.occludes[slab], Dir::Down.bit());
 
     // Mesh every section of the captured chunk (neighbours absent, so borders are drawn).
-    let body = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/vanilla_net_5_-2.bin")).unwrap();
+    let body = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/vanilla_net_5_-2.bin"
+    ))
+    .unwrap();
     let mut world = World::new(WorldShape::OVERWORLD, 8);
     world.load_chunk(&body).unwrap();
     let colors = m.biome_colors(&vec![BiomeClimate::default(); 64]);
@@ -88,14 +98,39 @@ fn bakes_all_states_and_meshes_a_real_chunk() {
 
 #[test]
 fn item_icons() {
-    let Some(jar) = mc_assets::default_jar_path() else { return };
+    let Some(jar) = mc_assets::default_jar_path() else {
+        return;
+    };
     let assets = Assets::open(&jar, None).unwrap();
     let out = std::env::temp_dir().join("mcrs-icons");
     std::fs::create_dir_all(&out).unwrap();
-    for item in ["stone", "grass_block", "oak_planks", "oak_stairs", "oak_fence", "glass", "apple", "diamond_sword", "leather_helmet", "oak_leaves", "chest", "torch", "crafting_table", "furnace"] {
-        let icon = mc_mesh::items::item_icon(&assets, item).unwrap_or_else(|| panic!("no icon for {item}"));
-        assert!(icon.rgba.chunks(4).any(|p| p[3] > 0), "{item} icon is empty");
-        std::fs::write(out.join(format!("{item}.png")), mc_assets::png::encode(&icon)).unwrap();
+    for item in [
+        "stone",
+        "grass_block",
+        "oak_planks",
+        "oak_stairs",
+        "oak_fence",
+        "glass",
+        "apple",
+        "diamond_sword",
+        "leather_helmet",
+        "oak_leaves",
+        "chest",
+        "torch",
+        "crafting_table",
+        "furnace",
+    ] {
+        let icon = mc_mesh::items::item_icon(&assets, item)
+            .unwrap_or_else(|| panic!("no icon for {item}"));
+        assert!(
+            icon.rgba.chunks(4).any(|p| p[3] > 0),
+            "{item} icon is empty"
+        );
+        std::fs::write(
+            out.join(format!("{item}.png")),
+            mc_assets::png::encode(&icon),
+        )
+        .unwrap();
     }
     eprintln!("icons written to {}", out.display());
 }

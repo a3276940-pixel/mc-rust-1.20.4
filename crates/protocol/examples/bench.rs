@@ -6,8 +6,11 @@ use mc_protocol::{FrameReader, FrameWriter};
 use std::time::Instant;
 
 fn main() {
-    let chunk = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/vanilla_1.20.4_chunk_5_-2.bin"))
-        .expect("testdata chunk");
+    let chunk = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/vanilla_1.20.4_chunk_5_-2.bin"
+    ))
+    .expect("testdata chunk");
     let rounds = 200;
     let mb = (chunk.len() * rounds) as f64 / (1024.0 * 1024.0);
 

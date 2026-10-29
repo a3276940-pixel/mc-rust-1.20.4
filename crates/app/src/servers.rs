@@ -16,15 +16,23 @@ pub struct ServerEntry {
 }
 
 pub fn load(path: &Path) -> Vec<ServerEntry> {
-    let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
-    let Ok((_, root)) = nbt::read_named(&mut Reader::new(&bytes)) else { return Vec::new() };
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok((_, root)) = nbt::read_named(&mut Reader::new(&bytes)) else {
+        return Vec::new();
+    };
     root.get("servers")
         .and_then(Nbt::as_list)
         .unwrap_or_default()
         .iter()
         .filter_map(|s| {
             Some(ServerEntry {
-                name: s.get("name").and_then(Nbt::as_str).unwrap_or("Minecraft Server").to_owned(),
+                name: s
+                    .get("name")
+                    .and_then(Nbt::as_str)
+                    .unwrap_or("Minecraft Server")
+                    .to_owned(),
                 ip: s.get("ip")?.as_str()?.to_owned(),
             })
         })
@@ -34,7 +42,12 @@ pub fn load(path: &Path) -> Vec<ServerEntry> {
 pub fn save(path: &Path, servers: &[ServerEntry]) -> std::io::Result<()> {
     let list = servers
         .iter()
-        .map(|s| Nbt::Compound(vec![("ip".into(), Nbt::String(s.ip.clone())), ("name".into(), Nbt::String(s.name.clone()))]))
+        .map(|s| {
+            Nbt::Compound(vec![
+                ("ip".into(), Nbt::String(s.ip.clone())),
+                ("name".into(), Nbt::String(s.name.clone())),
+            ])
+        })
         .collect();
     let root = Nbt::Compound(vec![("servers".into(), Nbt::List(10, list))]);
     let mut out = Vec::new();
@@ -51,7 +64,14 @@ pub fn save(path: &Path, servers: &[ServerEntry]) -> std::io::Result<()> {
 #[derive(Clone, Debug)]
 pub enum PingState {
     Pinging,
-    Done { motd: String, online: i64, max: i64, version: String, protocol: i32, ping_ms: u32 },
+    Done {
+        motd: String,
+        online: i64,
+        max: i64,
+        version: String,
+        protocol: i32,
+        ping_ms: u32,
+    },
     Failed(String),
 }
 
@@ -82,28 +102,37 @@ impl Pinger {
         std::thread::spawn(move || {
             let (state, favicon) = match mc_client::parse_address(&address) {
                 Err(e) => (PingState::Failed(e), None),
-                Ok((host, port)) => match mc_client::query_status(&host, port, Duration::from_secs(5)) {
-                    Ok(s) => {
-                        let favicon = Json::parse(&s.json)
-                            .ok()
-                            .and_then(|j| j.get("favicon").and_then(Json::as_str).map(str::to_owned))
-                            .and_then(|f| decode_favicon(&f));
-                        (
-                            PingState::Done {
-                                motd: s.motd,
-                                online: s.online,
-                                max: s.max,
-                                version: s.version_name,
-                                protocol: s.protocol,
-                                ping_ms: s.ping.as_millis() as u32,
-                            },
-                            favicon,
-                        )
+                Ok((host, port)) => {
+                    match mc_client::query_status(&host, port, Duration::from_secs(5)) {
+                        Ok(s) => {
+                            let favicon = Json::parse(&s.json)
+                                .ok()
+                                .and_then(|j| {
+                                    j.get("favicon").and_then(Json::as_str).map(str::to_owned)
+                                })
+                                .and_then(|f| decode_favicon(&f));
+                            (
+                                PingState::Done {
+                                    motd: s.motd,
+                                    online: s.online,
+                                    max: s.max,
+                                    version: s.version_name,
+                                    protocol: s.protocol,
+                                    ping_ms: s.ping.as_millis() as u32,
+                                },
+                                favicon,
+                            )
+                        }
+                        Err(e) => (PingState::Failed(e.to_string()), None),
                     }
-                    Err(e) => (PingState::Failed(e.to_string()), None),
-                },
+                }
             };
-            let _ = tx.send(PingResult { index, generation, state, favicon });
+            let _ = tx.send(PingResult {
+                index,
+                generation,
+                state,
+                favicon,
+            });
         });
     }
 }
@@ -158,8 +187,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mcrs-servers-{}", std::process::id()));
         let path = servers_path(&dir);
         let list = vec![
-            ServerEntry { name: "Local".into(), ip: "127.0.0.1:25565".into() },
-            ServerEntry { name: "Сервер".into(), ip: "example.org".into() },
+            ServerEntry {
+                name: "Local".into(),
+                ip: "127.0.0.1:25565".into(),
+            },
+            ServerEntry {
+                name: "Сервер".into(),
+                ip: "example.org".into(),
+            },
         ];
         save(&path, &list).unwrap();
         assert_eq!(load(&path), list);

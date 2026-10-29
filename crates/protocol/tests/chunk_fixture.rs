@@ -39,11 +39,23 @@ fn walk(body: &[u8]) -> Envelope {
         }
     }
     r.expect_end("chunk").unwrap();
-    Envelope { x, z, heightmaps, section_bytes, block_entities, sky_arrays: arrays[0], block_arrays: arrays[1] }
+    Envelope {
+        x,
+        z,
+        heightmaps,
+        section_bytes,
+        block_entities,
+        sky_arrays: arrays[0],
+        block_arrays: arrays[1],
+    }
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/../../testdata/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!(
+        "{}/../../testdata/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
 }
 
 #[test]
