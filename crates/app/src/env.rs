@@ -201,7 +201,7 @@ pub fn local_brightness(world: &World, dim: &DimensionRender, pos: [f64; 3], dar
 }
 
 /// `LightTexture.getBrightness`.
-fn brightness(ambient: f32, level: u32) -> f32 {
+pub fn brightness(ambient: f32, level: u32) -> f32 {
     let f = level as f32 / 15.0;
     let g = f / (4.0 - 3.0 * f);
     g + ambient * (1.0 - g)

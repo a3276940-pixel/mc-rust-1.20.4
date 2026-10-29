@@ -138,9 +138,11 @@ impl Entities {
         }
     }
 
-    /// Triangles for every entity vanilla would draw this frame, grouped by texture path.
-    /// `lightmap` is this frame's 16x16 RGBA lightmap; `view_proj` the camera-relative
-    /// view-projection, for frustum culling.
+    /// Triangles for every entity vanilla would draw this frame, through `out(texture,
+    /// translucent, vertices)`, and their shadows. `lightmap` is this frame's 16x16 RGBA
+    /// lightmap; `view_proj` the camera-relative view-projection, for frustum culling; `light`
+    /// the sky darkening (levels) and the dimension's ambient light, for shadows.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         world: &World,
@@ -148,7 +150,8 @@ impl Entities {
         camera: [f64; 3],
         partial: f32,
         view_proj: &[[f32; 4]; 4],
-        mut out: impl FnMut(&str, &[EntityVertex]),
+        light: (i32, f32),
+        out: &mut dyn FnMut(&str, bool, &[EntityVertex]),
     ) {
         let planes = frustum_planes(view_proj);
         let mut verts = Vec::new();
@@ -202,7 +205,18 @@ impl Entities {
             };
             verts.clear();
             entity::emit(&model, &pose, &mut verts);
-            out(&texture, &verts);
+            out(&texture, false, &verts);
+            // EntityRenderDispatcher: the shadow fades out by 16 blocks.
+            let d = rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2];
+            let strength = (1.0 - d / 256.0) as f32;
+            let radius = shadow_radius(e.kind);
+            if strength > 0.0 && radius > 0.0 {
+                verts.clear();
+                shadow(world, p, camera, radius, strength, light, &mut verts);
+                if !verts.is_empty() {
+                    out("misc/shadow", true, &verts);
+                }
+            }
         }
     }
 }
@@ -259,6 +273,111 @@ impl Entity {
         self.old_walk_speed = self.walk_speed;
         self.walk_speed += ((dist * 4.0).min(1.0) - self.walk_speed) * 0.4;
         self.walk_pos += self.walk_speed;
+    }
+}
+
+/// `EntityRenderer.shadowRadius` per type (from the renderers' constructors).
+fn shadow_radius(kind: &str) -> f32 {
+    match kind {
+        "armor_stand" | "shulker" | "item_frame" | "glow_item_frame" | "arrow" => 0.0,
+        "tadpole" => 0.14,
+        "tropical_fish" | "item" | "experience_orb" => 0.15,
+        "pufferfish" => 0.2,
+        "bat" | "slime" | "magma_cube" => 0.25,
+        "chicken" | "cod" | "endermite" | "frog" | "parrot" | "rabbit" | "silverfish" | "vex" => {
+            0.3
+        }
+        "allay" | "bee" | "cat" | "fox" | "ocelot" | "salmon" => 0.4,
+        "cave_spider" => 0.8 * 0.7,
+        "camel" | "cow" | "dolphin" | "goat" | "hoglin" | "iron_golem" | "llama"
+        | "trader_llama" | "minecart" | "mooshroom" | "pig" | "sheep" | "squid" | "glow_squid"
+        | "turtle" | "zoglin" => 0.7,
+        "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" | "phantom" => 0.75,
+        "boat" | "chest_boat" | "breeze" | "spider" => 0.8,
+        "panda" | "polar_bear" | "warden" => 0.9,
+        "wither" => 1.0,
+        "ravager" | "sniffer" => 1.1,
+        "ghast" => 1.5,
+        _ => 0.5,
+    }
+}
+
+/// `EntityRenderDispatcher.renderShadow`: the shadow texture laid on the top faces of the full
+/// blocks under the entity, fading with depth below it and with the light there.
+fn shadow(
+    world: &World,
+    pos: [f64; 3],
+    camera: [f64; 3],
+    radius: f32,
+    strength: f32,
+    (darken, ambient): (i32, f32),
+    out: &mut Vec<EntityVertex>,
+) {
+    use mc_world::physics::render_flags::COLLISION_FULL;
+    let r = radius.min(32.0) as f64;
+    let depth = (strength / 0.5).min(radius.min(32.0)) as f64;
+    let (x, y, z) = (pos[0], pos[1], pos[2]);
+    for bx in (x - r).floor() as i32..=(x + r).floor() as i32 {
+        for bz in (z - r).floor() as i32..=(z + r).floor() as i32 {
+            let Some(c) = world.chunk(bx >> 4, bz >> 4) else {
+                continue;
+            };
+            let (lx, lz) = ((bx & 15) as usize, (bz & 15) as usize);
+            for by in (y - depth).floor() as i32..=y.floor() as i32 {
+                let below = c.block(lx, by - 1, lz);
+                // RenderShape.INVISIBLE: air, fluids, barriers, light blocks.
+                if below.is_air()
+                    || matches!(
+                        below.name(),
+                        "water" | "lava" | "barrier" | "light" | "structure_void" | "moving_piston"
+                    )
+                {
+                    continue;
+                }
+                // Level.getMaxLocalRawBrightness at the block above the floor.
+                let raw =
+                    (c.sky_light(lx, by, lz) as i32 - darken).max(c.block_light(lx, by, lz) as i32);
+                if raw <= 3 || !below.has_render_flag(COLLISION_FULL) {
+                    continue;
+                }
+                let shape = below.outline_shape();
+                if shape.boxes.is_empty() {
+                    continue;
+                }
+                let alpha =
+                    (strength * 0.5 * crate::env::brightness(ambient, raw.clamp(0, 15) as u32))
+                        .min(1.0);
+                if alpha < 0.0 {
+                    continue;
+                }
+                let lo = |a: usize| shape.boxes.iter().map(|b| b[a]).fold(f64::MAX, f64::min);
+                let hi = |a: usize| {
+                    shape
+                        .boxes
+                        .iter()
+                        .map(|b| b[a + 3])
+                        .fold(f64::MIN, f64::max)
+                };
+                let (x0, x1) = (bx as f64 + lo(0) - x, bx as f64 + hi(0) - x);
+                let fy = by as f64 + lo(1) - y;
+                let (z0, z1) = (bz as f64 + lo(2) - z, bz as f64 + hi(2) - z);
+                let u = |d: f64| (-d / 2.0 / radius as f64 + 0.5) as f32;
+                let a = (alpha * 255.0) as u8;
+                // VIEW_OFFSET_Z_LAYERING: pulled a little towards the camera.
+                let k = 0.99975586;
+                let v = |dx: f64, dz: f64| EntityVertex {
+                    pos: [
+                        ((x + dx - camera[0]) * k) as f32,
+                        ((y + fy - camera[1]) * k) as f32,
+                        ((z + dz - camera[2]) * k) as f32,
+                    ],
+                    uv: [u(dx), u(dz)],
+                    color: [255, 255, 255, a],
+                };
+                let q = [v(x0, z0), v(x0, z1), v(x1, z1), v(x1, z0)];
+                out.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+        }
     }
 }
 

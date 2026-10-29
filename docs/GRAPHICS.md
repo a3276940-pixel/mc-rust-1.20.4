@@ -25,6 +25,7 @@ with `javap`, not an imitation of how it looks.
 | Vignette | `Gui.renderVignette`: edges darkened by how dark it is at the eyes, eased slowly. | Screenshot. |
 | Block entities | The `BlockEntityRenderer`s for chests (single, double, trapped, ender, the Christmas texture on 24–26 December), beds, signs and hanging signs (with their text: four lines cut to the sign width, the dye's darkened colour, glowing text lit fully with its outline within 16 blocks), shulker boxes, banners with their tinted pattern layers and wave, skulls and heads (dragon jaw, piglin ears), bells, decorated pots with sherds, conduit shells, lectern books and enchanting table books. Chest and shulker lids open on the server's block events (`ChestLidController`, eased with `1 - (1 - o)^3`); bells swing when rung; enchanting table books turn to and open for the nearest player within 3 blocks. Drawn within 64 blocks and in the frustum, lit from the lightmap at the block (double chests share the brighter half). | Unit tests on chest, bed, sign and banner placement against the blocks' shapes; screenshot of all of them on a test platform. |
 | First person | `GameRenderer.bobView` (the view sways with `walkDist` and `bob`); `ItemInHandRenderer`: the bare arm (`renderPlayerArm`, default skin by UUID) or the held item with its model's `firstperson_righthand` transform, flat items extruded like `ItemModelGenerator`; lowering and raising on item change and after attacks (`mainHandHeight` following the attack strength), the swing, the hand trailing the view (`xBob`/`yBob`); drawn after the world with depth cleared. | Unit tests on extrusion, the camera basis, attack speed and re-equip; screenshots of a block, a sword and the bare arm. |
+| Entity shadows | `EntityRenderDispatcher.renderShadow`: `misc/shadow` on the top faces of full blocks under the entity, each renderer's radius, fading over 16 blocks, with depth below the feet and with the light at each block (dimension brightness curve), pulled towards the camera like `VIEW_OFFSET_Z_LAYERING`. | Screenshot of a cow, pig and chicken. |
 | Swamp grass | `BIOME_INFO_NOISE` decides between the swamp's two greens per column. | Noise tests (Java's `Random` reproduced exactly). |
 
 ## Faster than vanilla's approach (measured)
@@ -50,7 +51,7 @@ the title screen alone measures 2.0 ms of it.
 - Lightning flashes, rain splashes and sounds.
 - The End's sky box.
 - Translucent faces aren't sorted back to front within a section (vanilla resorts them).
-- Entity shadows; items drawn by code (chests, beds, banners, shields, heads) show a flat
+- Items drawn by code (chests, beds, banners, shields, heads) show a flat
   texture in the hand; the hurt camera tilt; the off hand.
 - The active conduit's cage, eye and wind; decorated pot wobble; the enchanting
   table's page flips use their own random numbers, not vanilla's.

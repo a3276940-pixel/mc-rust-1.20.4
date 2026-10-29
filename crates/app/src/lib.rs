@@ -802,13 +802,19 @@ impl App {
                             }
                         };
                     let lightmap = frame.lightmap.as_deref().unwrap_or(&[]);
+                    let darken = env::sky_darken_levels(
+                        g.env.time_of_day(&dim),
+                        g.env.rain_level(1.0),
+                        g.env.thunder_level(1.0),
+                    );
                     g.entities.draw(
                         &g.world,
                         lightmap,
                         eye,
                         k as f32,
                         &frame.view_proj,
-                        |texture, verts| add(texture, false, verts),
+                        (darken, dim.ambient_light),
+                        &mut add,
                     );
                     g.block_entities.draw(
                         &g.world,
