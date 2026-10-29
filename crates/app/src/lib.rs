@@ -329,13 +329,17 @@ impl App {
                 (snow.width, snow.height, &snow.rgba),
             );
         }
-        if let (Some(sun), Some(moon), Some(clouds)) =
-            (tex("sun"), tex("moon_phases"), tex("clouds"))
-        {
+        if let (Some(sun), Some(moon), Some(clouds), Some(end)) = (
+            tex("sun"),
+            tex("moon_phases"),
+            tex("clouds"),
+            tex("end_sky"),
+        ) {
             renderer.init_sky(
                 (sun.width, sun.height, &sun.rgba),
                 (moon.width, moon.height, &moon.rgba),
                 (clouds.width, clouds.height, &clouds.rgba),
+                (end.width, end.height, &end.rgba),
             );
         }
         let splashes = assets.splashes();
@@ -731,6 +735,18 @@ impl App {
                     frame.weather = [weather_bytes(&rain), weather_bytes(&snow)];
                     // renderSky draws nothing from inside lava or powder snow.
                     let sky_hidden = matches!(fluid, env::FogType::Lava | env::FogType::PowderSnow);
+                    if dim.effects == "minecraft:the_end" && !sky_hidden {
+                        frame.sky = Some(mc_render::SkyFrame {
+                            sky_color: [0.0; 3],
+                            sunrise: None,
+                            time_of_day: 0.0,
+                            moon_phase: 0,
+                            star_brightness: 0.0,
+                            rain: 0.0,
+                            below_horizon: false,
+                            end: true,
+                        });
+                    }
                     if dim.effects == "minecraft:overworld" && !sky_hidden {
                         let tod = g.env.time_of_day(&dim);
                         let rain = g.env.rain_level(partial);
@@ -750,6 +766,7 @@ impl App {
                             rain,
                             // ClientLevelData.getHorizonHeight: 63 outside superflat worlds.
                             below_horizon: eye[1] < 63.0,
+                            end: false,
                         });
                         frame.clouds = Some(mc_render::CloudFrame {
                             camera: eye,

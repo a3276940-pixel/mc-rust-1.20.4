@@ -146,6 +146,7 @@ impl Renderer {
         sun: (u32, u32, &[u8]),
         moon: (u32, u32, &[u8]),
         clouds: (u32, u32, &[u8]),
+        end: (u32, u32, &[u8]),
     ) {
         self.sky = Some(sky::SkyRenderer::new(
             &self.gpu.device,
@@ -154,6 +155,7 @@ impl Renderer {
             world::DEPTH_FORMAT,
             sun,
             moon,
+            end,
         ));
         self.clouds = Some(sky::CloudRenderer::new(
             &self.gpu.device,

@@ -19,6 +19,7 @@ with `javap`, not an imitation of how it looks.
 | Water and lava | `LiquidBlockRenderer`: corner heights, flowing texture rotated to the flow, overlays next to glass and leaves, the second top face from below. | Screenshots of the ocean. |
 | Textures | The block atlas keeps 32×32 sprites (flowing water and lava), has `MipmapGenerator`'s four levels with its gamma-correct averaging and alpha cut-off, and animates every `.mcmeta` texture including interpolated ones. | Tests on mip values and frame stepping; distant terrain no longer shimmers. |
 | Fog and sky | Cylindrical smoothstep fog; `FogRenderer.setupColor` (biome fog colours, sunrise tint towards the sun, rain, the void); the sky disc, sunrise glow, sun, moon phases, 780 stars from seed 10842, the dark disc below the horizon. | Noon, sunset and night screenshots. |
+| End sky | `LevelRenderer.renderEndSky`: six faces of a 200-block box with `end_sky.png` repeated 16 times, tinted (40, 40, 40), behind everything. | Screenshot in the End. |
 | Clouds | `LevelRenderer.renderClouds` (fancy): 12-block cells from `clouds.png` at y 192, shaded sides, drawn depth-first so only the nearest surface shows. | Screenshot. |
 | Fog inside fluids | `FogRenderer` for water (biome water fog colour faded over 5 s, the eyes adjusting over 30 s, closer in swamps), lava and powder snow; the Nether's thick fog; the moving water overlay on screen. | Underwater screenshots. |
 | Weather | `renderSnowAndRain`: sheets per column from the motion-blocking heightmap (checked against the server's for a whole chunk), rain or snow by `Biome.getTemperature` with height and frozen-ocean noise, vanilla's light boost for snow. | Rain screenshot; heightmap and noise tests. |
@@ -50,7 +51,8 @@ the title screen alone measures 2.0 ms of it.
 ## Not done yet
 
 - Lightning flashes, rain splashes and sounds.
-- The End's sky box.
+- End crystals, the ender dragon and other entities without a model here (items, minecarts,
+  boats, projectiles) are not drawn.
 - Items drawn by code (chests, beds, banners, shields, heads) show a flat
   texture in the hand; the hurt camera tilt; the off hand.
 - The active conduit's cage, eye and wind; decorated pot wobble; the enchanting

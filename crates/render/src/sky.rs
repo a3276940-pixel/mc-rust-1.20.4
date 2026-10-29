@@ -20,6 +20,8 @@ pub struct SkyFrame {
     pub rain: f32,
     /// The camera is below the horizon height (draw the dark disc).
     pub below_horizon: bool,
+    /// The End's sky box instead of all of the above (`renderEndSky`).
+    pub end: bool,
 }
 
 const SHADER: &str = r#"
@@ -41,6 +43,8 @@ struct U {
 @group(0) @binding(1) var sun_tex: texture_2d<f32>;
 @group(0) @binding(2) var moon_tex: texture_2d<f32>;
 @group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var end_tex: texture_2d<f32>;
+@group(0) @binding(5) var end_samp: sampler;
 
 struct VO {
     @builtin(position) pos: vec4<f32>,
@@ -170,6 +174,41 @@ fn fs_moon(i: VO) -> @location(0) vec4<f32> {
     return textureSample(moon_tex, samp, i.uv) * i.color;
 }
 
+// LevelRenderer.renderEndSky: six faces of a 200-block box, each the bottom face turned
+// into place, with the texture repeated 16 times, tinted (40, 40, 40).
+@vertex
+fn vs_end(@builtin(vertex_index) vi: u32) -> VO {
+    let face = vi / 6u;
+    let corner = (0x320210u >> ((vi % 6u) * 4u)) & 15u;
+    var xs = array<f32, 4>(-100.0, -100.0, 100.0, 100.0);
+    var zs = array<f32, 4>(-100.0, 100.0, 100.0, -100.0);
+    var us = array<f32, 4>(0.0, 0.0, 16.0, 16.0);
+    var vs = array<f32, 4>(0.0, 16.0, 16.0, 0.0);
+    var p = vec3<f32>(xs[corner], -100.0, zs[corner]);
+    // Axis.XP / Axis.ZP rotations of 90, -90 and 180 degrees.
+    if (face == 1u) {
+        p = vec3<f32>(p.x, -p.z, p.y);
+    } else if (face == 2u) {
+        p = vec3<f32>(p.x, p.z, -p.y);
+    } else if (face == 3u) {
+        p = vec3<f32>(p.x, -p.y, -p.z);
+    } else if (face == 4u) {
+        p = vec3<f32>(-p.y, p.x, p.z);
+    } else if (face == 5u) {
+        p = vec3<f32>(p.y, -p.x, p.z);
+    }
+    var o: VO;
+    o.pos = clip(p);
+    o.uv = vec2<f32>(us[corner], vs[corner]);
+    o.color = vec4<f32>(vec3<f32>(40.0 / 255.0), 1.0);
+    return o;
+}
+
+@fragment
+fn fs_end(i: VO) -> @location(0) vec4<f32> {
+    return textureSample(end_tex, end_samp, i.uv) * i.color;
+}
+
 // Stars: a static buffer of quads, coloured (b, b, b, b) for star brightness b.
 @vertex
 fn vs_stars(@location(0) p: vec3<f32>) -> VO {
@@ -287,6 +326,7 @@ pub(crate) struct SkyRenderer {
     sun: wgpu::RenderPipeline,
     moon: wgpu::RenderPipeline,
     stars: wgpu::RenderPipeline,
+    end: wgpu::RenderPipeline,
     star_buf: wgpu::Buffer,
     star_count: u32,
     uniform: wgpu::Buffer,
@@ -303,6 +343,7 @@ impl SkyRenderer {
         depth: wgpu::TextureFormat,
         sun: (u32, u32, &[u8]),
         moon: (u32, u32, &[u8]),
+        end: (u32, u32, &[u8]),
     ) -> SkyRenderer {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky"),
@@ -339,6 +380,13 @@ impl SkyRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                tex_entry(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -352,6 +400,9 @@ impl SkyRenderer {
         let moon_view = crate::gui::create_texture(device, queue, moon.0, moon.1, moon.2)
             .create_view(&Default::default());
         let sampler = crate::gui::nearest_sampler(device, wgpu::AddressMode::ClampToEdge);
+        let end_view = crate::gui::create_texture(device, queue, end.0, end.1, end.2)
+            .create_view(&Default::default());
+        let end_sampler = crate::gui::nearest_sampler(device, wgpu::AddressMode::Repeat);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky"),
             layout: &layout,
@@ -371,6 +422,14 @@ impl SkyRenderer {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&end_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&end_sampler),
                 },
             ],
         });
@@ -454,6 +513,12 @@ impl SkyRenderer {
             sun: make("vs_sun", "fs_sun", Some(additive), &[]),
             moon: make("vs_moon", "fs_moon", Some(additive), &[]),
             stars: make("vs_stars", "fs_color", Some(additive), &star_layout),
+            end: make(
+                "vs_end",
+                "fs_end",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                &[],
+            ),
             star_buf,
             star_count: stars.len() as u32,
             uniform,
@@ -496,6 +561,11 @@ impl SkyRenderer {
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         let Some(s) = &self.frame else { return };
         pass.set_bind_group(0, &self.bind_group, &[]);
+        if s.end {
+            pass.set_pipeline(&self.end);
+            pass.draw(0..36, 0..1);
+            return;
+        }
         pass.set_pipeline(&self.disc);
         pass.draw(0..24, 0..1);
         if s.sunrise.is_some() {
