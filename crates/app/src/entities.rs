@@ -289,7 +289,7 @@ fn eye_height(kind: &str) -> f32 {
 /// The lightmap colour at an entity's eyes (`getLightProbePosition`), sampled like the
 /// shaders do: coordinates `level * 16 / 256` with linear filtering, which lands halfway
 /// between texels `level - 1` and `level`.
-fn light_at(world: &World, lightmap: &[u8], feet: [f64; 3], eye_height: f32) -> [f32; 3] {
+pub fn light_at(world: &World, lightmap: &[u8], feet: [f64; 3], eye_height: f32) -> [f32; 3] {
     let (x, y, z) = (
         feet[0].floor() as i32,
         (feet[1] + eye_height as f64).floor() as i32,

@@ -129,6 +129,13 @@ pub struct Player {
     pub min_y: i32,
     /// The dimension is "ultra warm" (the Nether): lava pushes harder.
     pub ultra_warm: bool,
+    /// `Entity.walkDist`: horizontal distance moved times 0.6 (view bobbing), and its value at
+    /// the start of the tick.
+    pub walk_dist: f32,
+    pub old_walk_dist: f32,
+    /// `Player.bob`: eases towards the horizontal speed (at most 0.1) while on the ground.
+    pub bob: f32,
+    pub old_bob: f32,
     crouching: bool,
     /// `LivingEntity.speed`: the movement speed attribute as of the end of the last tick.
     speed: f32,
@@ -205,6 +212,10 @@ impl Player {
             swimming: false,
             min_y: -64,
             ultra_warm: false,
+            walk_dist: 0.0,
+            old_walk_dist: 0.0,
+            bob: 0.0,
+            old_bob: 0.0,
             crouching: false,
             speed: 0.0,
             speed_base: 0.1,
@@ -389,8 +400,18 @@ impl Player {
         if self.spectator {
             self.on_ground = false;
         }
+        // Entity.baseTick
+        self.old_walk_dist = self.walk_dist;
         self.base_tick(level);
+        // Player.aiStep
+        self.old_bob = self.bob;
         self.local_ai_step(input, level, &mut out);
+        let bob = if self.on_ground && !self.swimming {
+            (horizontal_sqr(self.vel).sqrt() as f32).min(0.1)
+        } else {
+            0.0
+        };
+        self.bob += (bob - self.bob) * 0.4;
         let clamp = 2.9999999e7;
         self.pos[0] = self.pos[0].clamp(-clamp, clamp);
         self.pos[2] = self.pos[2].clamp(-clamp, clamp);
@@ -961,6 +982,7 @@ impl Player {
         if length_sqr(c) > 1.0e-7 {
             self.pos = add(self.pos, c);
         }
+        self.walk_dist += horizontal_sqr(c).sqrt() as f32 * 0.6;
         let fx = !mth::equal(v[0], c[0]);
         let fz = !mth::equal(v[2], c[2]);
         self.horizontal_collision = fx || fz;

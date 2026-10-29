@@ -29,6 +29,8 @@ pub enum Request {
         sequence: i32,
     },
     Swing,
+    /// `Player.resetAttackStrengthTicker`: an attack at nothing.
+    ResetAttackStrength,
 }
 
 #[derive(Debug, Default)]
@@ -146,6 +148,7 @@ impl Interaction {
                 if game_mode != CREATIVE {
                     self.miss_time = 10;
                 }
+                out.push(Request::ResetAttackStrength);
             }
         }
         out.push(Request::Swing);

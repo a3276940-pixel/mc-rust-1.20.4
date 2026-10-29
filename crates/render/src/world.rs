@@ -45,6 +45,11 @@ pub struct WorldFrame {
     pub outline: Vec<[f32; 6]>,
     /// Entity triangles this frame, grouped by texture (see `Renderer::upload_entity_texture`).
     pub entities: Vec<EntityBatch>,
+    /// The first-person hand and held item, in view space, drawn after everything with the
+    /// depth buffer cleared (`GameRenderer.renderItemInHand`).
+    pub hand: Vec<EntityBatch>,
+    /// The hand's projection (column-major), including view bobbing.
+    pub hand_proj: [[f32; 4]; 4],
     /// Rain and snow triangles (`mc_app` weather vertices, 28 bytes each).
     pub weather: [Vec<u8>; 2],
     /// The overworld sky, drawn behind everything (none in the Nether).
@@ -346,6 +351,11 @@ pub(crate) struct WorldRenderer {
     entity_draws: Vec<(u32, u32, u32, bool)>,
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The first-person hand: its own projection (no fog), vertices and draws.
+    hand_uniform: wgpu::Buffer,
+    hand_bind_group: wgpu::BindGroup,
+    hand_buf: wgpu::Buffer,
+    hand_draws: Vec<(u32, u32, u32, bool)>,
     offsets_layout: wgpu::BindGroupLayout,
     offsets: wgpu::Buffer,
     offsets_group: wgpu::BindGroup,
@@ -722,6 +732,12 @@ impl WorldRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let hand_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("hand uniform"),
+            size: 128,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         // Animated sprites: per atlas cell, the frame cells shown and their blend; every cell
         // starts out showing itself.
         let anim_table: Vec<u32> = (0..ANIM_CELLS).map(|c| c | c << 12).collect();
@@ -746,6 +762,36 @@ impl WorldRenderer {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&lightmap_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: anim_buf.as_entire_binding(),
+                },
+            ],
+        });
+        let hand_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hand"),
+            layout: &layout_bg,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: hand_uniform.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -1031,6 +1077,15 @@ impl WorldRenderer {
             entity_draws: Vec::new(),
             uniform,
             bind_group,
+            hand_uniform,
+            hand_bind_group,
+            hand_buf: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("hand vertices"),
+                size: 1 << 16,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            hand_draws: Vec::new(),
             offsets_layout,
             offsets,
             offsets_group,
@@ -1410,32 +1465,30 @@ impl WorldRenderer {
             (f.weather[1].len() / 28) as u32,
         ];
         // Entities: one buffer for the frame, a draw per texture batch.
-        self.entity_draws.clear();
-        let total: usize = f.entities.iter().map(|b| b.vertices.len()).sum();
-        if total as u64 > self.entity_buf.size() {
-            self.entity_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("entity vertices"),
-                size: (total as u64).next_power_of_two(),
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        let mut at = 0u64;
-        for translucent in [false, true] {
-            for b in f.entities.iter().filter(|b| {
-                b.translucent == translucent
-                    && !b.vertices.is_empty()
-                    && (b.texture as usize) < self.entity_textures.len()
-            }) {
-                queue.write_buffer(&self.entity_buf, at, &b.vertices);
-                self.entity_draws.push((
-                    b.texture,
-                    (at / 24) as u32,
-                    (b.vertices.len() / 24) as u32,
-                    translucent,
-                ));
-                at += b.vertices.len() as u64;
-            }
+        let textures = self.entity_textures.len();
+        upload_entities(
+            device,
+            queue,
+            &f.entities,
+            textures,
+            &mut self.entity_buf,
+            &mut self.entity_draws,
+        );
+        upload_entities(
+            device,
+            queue,
+            &f.hand,
+            textures,
+            &mut self.hand_buf,
+            &mut self.hand_draws,
+        );
+        if !f.hand.is_empty() {
+            // Same uniforms with the hand's projection and no fog.
+            let mut h = u.clone();
+            h[..16].copy_from_slice(&f.hand_proj.concat());
+            h[20] = 1.0e9;
+            h[21] = 2.0e9;
+            queue.write_buffer(&self.hand_uniform, 0, &f32s_to_bytes(&h));
         }
         if !edges.is_empty() {
             queue.write_buffer(&self.line_buf, 0, &f32s_to_bytes(&edges));
@@ -1457,6 +1510,33 @@ impl WorldRenderer {
             .enumerate()
             .map(|(i, v)| (v.0, (i as u64 * self.offset_stride) as u32))
             .collect()
+    }
+
+    /// The first-person hand, in a pass whose depth was just cleared.
+    pub fn draw_hand<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.hand_draws.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, &self.hand_bind_group, &[]);
+        pass.set_vertex_buffer(0, self.hand_buf.slice(..));
+        let mut blended = None;
+        for &(tex, first, n, translucent) in &self.hand_draws {
+            if blended != Some(translucent) {
+                pass.set_pipeline(if translucent {
+                    &self.entity_blend_pipeline
+                } else {
+                    &self.entity_pipeline
+                });
+                blended = Some(translucent);
+            }
+            pass.set_bind_group(1, &self.entity_textures[tex as usize], &[]);
+            pass.draw(first..first + n, 0..1);
+        }
+    }
+
+    /// Whether `draw_hand` has anything to draw.
+    pub fn has_hand(&self) -> bool {
+        !self.hand_draws.is_empty()
     }
 
     pub fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, order: &[((i32, i32, i32), u32)]) {
@@ -1588,6 +1668,45 @@ fn aabb_visible(planes: &[[f32; 4]; 5], lo: [f32; 3], hi: [f32; 3]) -> bool {
         let z = if p[2] >= 0.0 { hi[2] } else { lo[2] };
         p[0] * x + p[1] * y + p[2] * z + p[3] >= 0.0
     })
+}
+
+/// Upload entity batches into one vertex buffer (grown as needed), opaque batches first, and
+/// list their draws as (texture, first vertex, count, blended).
+fn upload_entities(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    batches: &[EntityBatch],
+    textures: usize,
+    buf: &mut wgpu::Buffer,
+    draws: &mut Vec<(u32, u32, u32, bool)>,
+) {
+    draws.clear();
+    let total: usize = batches.iter().map(|b| b.vertices.len()).sum();
+    if total as u64 > buf.size() {
+        *buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("entity vertices"),
+            size: (total as u64).next_power_of_two(),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+    }
+    let mut at = 0u64;
+    for translucent in [false, true] {
+        for b in batches.iter().filter(|b| {
+            b.translucent == translucent
+                && !b.vertices.is_empty()
+                && (b.texture as usize) < textures
+        }) {
+            queue.write_buffer(buf, at, &b.vertices);
+            draws.push((
+                b.texture,
+                (at / 24) as u32,
+                (b.vertices.len() / 24) as u32,
+                translucent,
+            ));
+            at += b.vertices.len() as u64;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod block_entities;
 mod entities;
 mod env;
 pub mod gfx;
+mod hand;
 mod interact;
 mod screens;
 pub mod servers;
@@ -142,6 +143,12 @@ pub(crate) struct Game {
     pub health: f32,
     pub entities: entities::Entities,
     pub block_entities: block_entities::BlockEntities,
+    /// The first-person hand.
+    hand: hand::Hand,
+    /// The player's `generic.attack_speed` (attack cooldown of the hand).
+    attack_speed: f64,
+    /// The player's UUID (default skin in the hand).
+    uuid: u128,
     /// Time of day and weather.
     pub env: env::Env,
     /// The hashed world seed from Login/Respawn (`BiomeManager` zoom).
@@ -703,6 +710,7 @@ impl App {
                         w as f32 / h.max(1) as f32,
                         self.render_distance,
                         &fog,
+                        &view::bob_view(p.walk_dist, p.old_walk_dist, p.bob, p.old_bob, partial),
                     );
                     // LightTexture uses the sky darkening at partial tick 1.
                     let darken = env::sky_darken(
@@ -811,13 +819,41 @@ impl App {
                         &frame.view_proj,
                         &mut add,
                     );
-                    entity_meshes = Some((frame, meshes));
+                    // GameRenderer.renderItemInHand: not in spectator mode.
+                    let mut hand_meshes: Vec<(String, bool, Vec<u8>)> = Vec::new();
+                    if g.game_mode != 3 {
+                        let (skin, model) = mc_mesh::entity::default_skin(g.uuid);
+                        let light =
+                            entities::light_at(&g.world, lightmap, eye_feet(p, k), p.eye_height());
+                        g.hand.draw(
+                            &self.assets,
+                            (&skin, model),
+                            light,
+                            p.yaw,
+                            p.pitch,
+                            partial,
+                            &mut |texture, translucent, verts| {
+                                // SAFETY: as above.
+                                let bytes = unsafe {
+                                    std::slice::from_raw_parts(
+                                        verts.as_ptr() as *const u8,
+                                        std::mem::size_of_val(verts),
+                                    )
+                                };
+                                hand_meshes.push((texture.to_owned(), translucent, bytes.to_vec()));
+                            },
+                        );
+                    }
+                    entity_meshes = Some((frame, meshes, hand_meshes));
                 }
             }
         }
         // Entity textures load on first sight (needs the renderer, so after the borrow of the game).
-        if let Some((mut frame, meshes)) = entity_meshes {
-            for (path, translucent, vertices) in meshes {
+        if let Some((mut frame, meshes, hand_meshes)) = entity_meshes {
+            let hand_from = meshes.len();
+            for (i, (path, translucent, vertices)) in
+                meshes.into_iter().chain(hand_meshes).enumerate()
+            {
                 let id = match self.entity_textures.get(&path) {
                     Some(id) => *id,
                     None => {
@@ -829,11 +865,16 @@ impl App {
                     }
                 };
                 if let Some(texture) = id {
-                    frame.entities.push(mc_render::EntityBatch {
+                    let batch = mc_render::EntityBatch {
                         texture,
                         vertices,
                         translucent,
-                    });
+                    };
+                    if i < hand_from {
+                        frame.entities.push(batch);
+                    } else {
+                        frame.hand.push(batch);
+                    }
                 }
             }
             d.world = Some(frame);
@@ -945,6 +986,9 @@ impl App {
             health: 20.0,
             entities: entities::Entities::default(),
             block_entities: block_entities::BlockEntities::default(),
+            hand: hand::Hand::default(),
+            attack_speed: 4.0,
+            uuid: 0,
             env: env::Env::default(),
             pending_ticks: 0,
             hashed_seed: 0,
@@ -996,7 +1040,8 @@ impl App {
         let mut ended = None;
         while let Some(ev) = g.session.try_event() {
             match ev {
-                Event::LoggedIn { .. } => {
+                Event::LoggedIn { uuid, .. } => {
+                    g.uuid = uuid;
                     if let Screen::Connecting { status } = &mut self.screen {
                         *status = self.lang.get("connect.joining");
                     }
@@ -1022,6 +1067,7 @@ impl App {
                     g.interact.reset();
                     g.entities.clear();
                     g.block_entities.clear();
+                    g.hand.reset();
                     g.dimension = dimension;
                     g.dimension_type = dimension_type.clone();
                     g.env = env::Env::default();
@@ -1056,6 +1102,7 @@ impl App {
                     g.interact.reset();
                     g.entities.clear();
                     g.block_entities.clear();
+                    g.hand.reset();
                     g.world.reset(
                         g.registry
                             .shape(&dimension_type)
@@ -1099,6 +1146,17 @@ impl App {
                     g.configure_player();
                 }
                 Event::Attributes(attrs) => {
+                    if let Some(a) = attrs
+                        .iter()
+                        .find(|a| a.key == "minecraft:generic.attack_speed")
+                    {
+                        let mods: Vec<(f64, u8)> = a
+                            .modifiers
+                            .iter()
+                            .map(|m| (m.amount, m.operation))
+                            .collect();
+                        g.attack_speed = hand::attribute_value(a.base, &mods).clamp(0.0, 1024.0);
+                    }
                     if let (Some(p), Some(a)) = (
                         &mut g.player,
                         attrs
@@ -1340,7 +1398,14 @@ impl App {
                             sequence,
                         })
                     }
-                    interact::Request::Swing => g.session.send(&play::SwingArm(0)),
+                    interact::Request::Swing => {
+                        g.hand.swing();
+                        g.session.send(&play::SwingArm(0))
+                    }
+                    interact::Request::ResetAttackStrength => {
+                        g.hand.reset_attack_strength();
+                        Ok(())
+                    }
                 };
                 if let Err(e) = r {
                     self.platform.log(Level::Warn, &format!("send failed: {e}"));
@@ -1357,6 +1422,11 @@ impl App {
                 )
                 .collect();
             g.block_entities.tick(&g.world, p.pos, &players);
+            let held = g
+                .inventory
+                .get(36 + g.selected as usize)
+                .and_then(Option::as_ref);
+            g.hand.tick(held, p.yaw, p.pitch, g.attack_speed);
             g.env.tick();
             g.pending_ticks += 1;
             let out = p.tick(&input, &g.world);
@@ -1428,6 +1498,11 @@ fn load_options(dir: &std::path::Path) -> Vec<(String, String)> {
 
 /// How long chat lines stay visible when chat is closed (vanilla: 200 ticks).
 pub(crate) const CHAT_FADE: Duration = Duration::from_secs(10);
+
+/// The player's interpolated feet position.
+fn eye_feet(p: &Player, k: f64) -> [f64; 3] {
+    std::array::from_fn(|a| p.old_pos[a] + (p.pos[a] - p.old_pos[a]) * k)
+}
 
 #[cfg(test)]
 mod tests {

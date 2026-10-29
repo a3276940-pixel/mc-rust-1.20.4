@@ -4,6 +4,7 @@
 pub mod atlas;
 pub mod block_entity;
 pub mod entity;
+pub mod held;
 pub mod items;
 pub mod mesher;
 pub mod models;

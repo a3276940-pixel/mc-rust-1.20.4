@@ -264,7 +264,7 @@ impl WorldView {
     }
 }
 
-type Mat4 = [[f32; 4]; 4];
+pub type Mat4 = [[f32; 4]; 4];
 
 fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
     let mut o = [[0.0; 4]; 4];
@@ -278,7 +278,7 @@ fn mul(a: &Mat4, b: &Mat4) -> Mat4 {
 
 /// Camera-relative view-projection for a player looking along Minecraft yaw/pitch (degrees;
 /// yaw 0 faces south (+Z), 90 west; positive pitch looks down).
-pub fn view_proj(yaw: f32, pitch: f32, aspect: f32, fov_y: f32, far: f32) -> Mat4 {
+pub fn view_proj(yaw: f32, pitch: f32, aspect: f32, fov_y: f32, far: f32, bob: &Mat4) -> Mat4 {
     let (yaw, pitch) = (yaw.to_radians(), pitch.clamp(-89.9, 89.9).to_radians());
     let f = [
         -yaw.sin() * pitch.cos(),
@@ -307,15 +307,68 @@ pub fn view_proj(yaw: f32, pitch: f32, aspect: f32, fov_y: f32, far: f32) -> Mat
         [x[2], y[2], z[2], 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
+    // View bobbing sits between the projection and the camera rotation, like vanilla's.
+    mul(&perspective(aspect, fov_y, far), &mul(bob, &view))
+}
+
+/// `GameRenderer.getProjectionMatrix`: near plane 0.05.
+fn perspective(aspect: f32, fov_y: f32, far: f32) -> Mat4 {
     let near = 0.05;
     let t = 1.0 / (fov_y.to_radians() / 2.0).tan();
-    let proj = [
+    [
         [t / aspect, 0.0, 0.0, 0.0],
         [0.0, t, 0.0, 0.0],
         [0.0, 0.0, far / (near - far), -1.0],
         [0.0, 0.0, near * far / (near - far), 0.0],
+    ]
+}
+
+#[cfg(test)]
+const IDENTITY: Mat4 = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// `GameRenderer.bobView` (column-major): the view sways and dips with each step, from the
+/// player's `walkDist` and `bob` interpolated to the frame.
+pub fn bob_view(walk: f32, old_walk: f32, bob: f32, old_bob: f32, partial: f32) -> Mat4 {
+    use std::f32::consts::PI;
+    let f = walk - old_walk;
+    let f1 = -(walk + f * partial);
+    let f2 = old_bob + (bob - old_bob) * partial;
+    let (s, c) = ((f1 * PI).sin(), (f1 * PI).cos());
+    let t = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [s * f2 * 0.5, -(c * f2).abs(), 0.0, 1.0],
     ];
-    mul(&proj, &view)
+    let (zs, zc) = (s * f2 * 3.0).to_radians().sin_cos();
+    let rz = [
+        [zc, zs, 0.0, 0.0],
+        [-zs, zc, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let (xs, xc) = (((f1 * PI - 0.2).cos() * f2).abs() * 5.0)
+        .to_radians()
+        .sin_cos();
+    let rx = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, xc, xs, 0.0],
+        [0.0, -xs, xc, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    mul(&t, &mul(&rz, &rx))
+}
+
+/// The hand's projection: field of view 70 without dynamic changes, then the view bobbing.
+/// Hand vertices are built in camera-relative world orientation (so entity shading applies),
+/// hence the camera rotation is included.
+pub fn hand_proj(yaw: f32, pitch: f32, aspect: f32, far: f32, bob: &Mat4) -> Mat4 {
+    view_proj(yaw, pitch, aspect, 70.0, far, bob)
 }
 
 /// The outline shape's boxes of the block at `pos`, relative to the camera at `eye`.
@@ -352,11 +405,12 @@ pub fn world_frame(
     aspect: f32,
     render_distance: i32,
     fog: &crate::env::Fog,
+    bob: &Mat4,
 ) -> WorldFrame {
     let end = render_distance as f32 * 16.0;
     WorldFrame {
         // GameRenderer.getDepthFar: four times the render distance (the sky disc is 512 out).
-        view_proj: view_proj(yaw, pitch, aspect, 70.0, end * 4.0),
+        view_proj: view_proj(yaw, pitch, aspect, 70.0, end * 4.0, bob),
         camera: eye,
         fog_color: fog.color,
         fog_start: fog.start,
@@ -370,6 +424,8 @@ pub fn world_frame(
         clouds: None,
         outline: Vec::new(),
         entities: Vec::new(),
+        hand: Vec::new(),
+        hand_proj: hand_proj(yaw, pitch, aspect, end * 4.0, bob),
     }
 }
 
@@ -385,7 +441,7 @@ mod tests {
 
     #[test]
     fn yaw_zero_looks_south() {
-        let m = view_proj(0.0, 0.0, 1.0, 70.0, 100.0);
+        let m = view_proj(0.0, 0.0, 1.0, 70.0, 100.0, &IDENTITY);
         let ahead = project(&m, [0.0, 0.0, 10.0]);
         assert!(
             ahead[0].abs() < 1e-4 && ahead[1].abs() < 1e-4,
@@ -395,11 +451,11 @@ mod tests {
         // East (+X) is on the left when facing south.
         assert!(project(&m, [5.0, 0.0, 10.0])[0] < 0.0);
         // Positive pitch looks down: a point below ends up at screen center.
-        let down = view_proj(0.0, 45.0, 1.0, 70.0, 100.0);
+        let down = view_proj(0.0, 45.0, 1.0, 70.0, 100.0, &IDENTITY);
         let p = project(&down, [0.0, -10.0, 10.0]);
         assert!(p[0].abs() < 1e-3 && p[1].abs() < 1e-3, "{p:?}");
         // Yaw 90 faces west (-X).
-        let west = view_proj(90.0, 0.0, 1.0, 70.0, 100.0);
+        let west = view_proj(90.0, 0.0, 1.0, 70.0, 100.0, &IDENTITY);
         let p = project(&west, [-10.0, 0.0, 0.0]);
         assert!(p[0].abs() < 1e-3 && p[1].abs() < 1e-3, "{p:?}");
     }

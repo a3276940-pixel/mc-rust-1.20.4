@@ -312,6 +312,32 @@ impl Renderer {
                 clouds.draw(&mut pass);
             }
             world.draw_weather(&mut pass);
+            drop(pass);
+            // GameRenderer.renderItemInHand: depth cleared, then the hand on top.
+            if world.has_hand() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hand"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: world.depth().expect("depth buffer"),
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                world.draw_hand(&mut pass);
+            }
             gui_load = wgpu::LoadOp::Load;
         }
         {

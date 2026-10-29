@@ -53,7 +53,7 @@ impl Textures<'_> {
 }
 
 /// Vanilla `ItemColors` for the items whose icons are tinted.
-fn item_tint(assets: &Assets, item: &str) -> u32 {
+pub(crate) fn item_tint(assets: &Assets, item: &str) -> u32 {
     let Some(state) = BlockState::from_name(item, &[]) else {
         return 0xFFFFFF;
     };

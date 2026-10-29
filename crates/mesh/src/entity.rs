@@ -415,9 +415,9 @@ pub struct Pose {
     pub light: [f32; 3],
 }
 
-pub(crate) type M4 = [[f32; 4]; 4];
+pub type M4 = [[f32; 4]; 4];
 
-pub(crate) fn mul(a: &M4, b: &M4) -> M4 {
+pub fn mul(a: &M4, b: &M4) -> M4 {
     let mut o = [[0.0; 4]; 4];
     for (r, row) in o.iter_mut().enumerate() {
         for (c, v) in row.iter_mut().enumerate() {
@@ -427,7 +427,7 @@ pub(crate) fn mul(a: &M4, b: &M4) -> M4 {
     o
 }
 
-pub(crate) fn translate(x: f32, y: f32, z: f32) -> M4 {
+pub fn translate(x: f32, y: f32, z: f32) -> M4 {
     [
         [1.0, 0.0, 0.0, x],
         [0.0, 1.0, 0.0, y],
@@ -436,7 +436,7 @@ pub(crate) fn translate(x: f32, y: f32, z: f32) -> M4 {
     ]
 }
 
-pub(crate) fn scale(x: f32, y: f32, z: f32) -> M4 {
+pub fn scale(x: f32, y: f32, z: f32) -> M4 {
     [
         [x, 0.0, 0.0, 0.0],
         [0.0, y, 0.0, 0.0],
@@ -445,7 +445,7 @@ pub(crate) fn scale(x: f32, y: f32, z: f32) -> M4 {
     ]
 }
 
-pub(crate) fn rot_x(a: f32) -> M4 {
+pub fn rot_x(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
     [
         [1.0, 0.0, 0.0, 0.0],
@@ -455,7 +455,7 @@ pub(crate) fn rot_x(a: f32) -> M4 {
     ]
 }
 
-pub(crate) fn rot_y(a: f32) -> M4 {
+pub fn rot_y(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
     [
         [c, 0.0, s, 0.0],
@@ -465,7 +465,7 @@ pub(crate) fn rot_y(a: f32) -> M4 {
     ]
 }
 
-pub(crate) fn rot_z(a: f32) -> M4 {
+pub fn rot_z(a: f32) -> M4 {
     let (s, c) = a.sin_cos();
     [
         [c, -s, 0.0, 0.0],
@@ -475,7 +475,7 @@ pub(crate) fn rot_z(a: f32) -> M4 {
     ]
 }
 
-fn apply(m: &M4, p: [f32; 3], w: f32) -> [f32; 3] {
+pub fn apply(m: &M4, p: [f32; 3], w: f32) -> [f32; 3] {
     std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3] * w)
 }
 
@@ -536,7 +536,7 @@ fn spider_leg(name: &str, ls: f32, la: f32) -> Option<[f32; 3]> {
 }
 
 /// Vanilla's level diffuse lighting for entities: two fixed directions, 0.4 ambient.
-fn shade(n: [f32; 3]) -> f32 {
+pub fn shade(n: [f32; 3]) -> f32 {
     const L0: [f32; 3] = [0.161_690_2, 0.808_451, -0.565_915_7];
     const L1: [f32; 3] = [-0.161_690_2, 0.808_451, 0.565_915_7];
     let d = |l: [f32; 3]| (n[0] * l[0] + n[1] * l[1] + n[2] * l[2]).max(0.0);
@@ -612,6 +612,62 @@ pub(crate) fn emit_part(
     }
     for c in &p.children {
         emit_part(c, &m, color, pose_of, out);
+    }
+}
+
+impl Part {
+    fn find(&self, name: &str) -> Option<&Part> {
+        if self.name == name {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| c.find(name))
+    }
+}
+
+/// `PlayerRenderer.renderHand`: one arm (opaque) and its sleeve (blended) under `m`, posed as
+/// `setupAnim` leaves them at rest: x ±5, the layer's y, z 0, and zRot ±0.1 from
+/// `AnimationUtils.bobModelPart` at age 0 (xRot is then reset to 0).
+pub fn emit_arm(
+    slim: bool,
+    right: bool,
+    m: &M4,
+    light: [f32; 3],
+    out: &mut dyn FnMut(bool, &[EntityVertex]),
+) {
+    let layer_name = if slim {
+        "minecraft:player_slim#main"
+    } else {
+        "minecraft:player#main"
+    };
+    let Some(l) = layer(layer_name) else { return };
+    let (arm, sleeve, side) = if right {
+        ("right_arm", "right_sleeve", 1.0)
+    } else {
+        ("left_arm", "left_sleeve", -1.0)
+    };
+    let Some(arm_part) = l.root.find(arm) else {
+        return;
+    };
+    let y = arm_part.pose[1];
+    let pose = PartPose {
+        pos: Some([-5.0 * side, y, 0.0]),
+        rot: Some([0.0, 0.0, 0.1 * side]),
+        hidden: false,
+    };
+    let mut verts = Vec::new();
+    for (name, translucent) in [(arm, false), (sleeve, true)] {
+        if let Some(p) = l.root.find(name) {
+            verts.clear();
+            // The part alone: its children (none for arms) keep their own poses.
+            emit_part(
+                p,
+                m,
+                light,
+                &mut |n| if n == name { pose } else { PartPose::default() },
+                &mut verts,
+            );
+            out(translucent, &verts);
+        }
     }
 }
 
