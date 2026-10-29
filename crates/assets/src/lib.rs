@@ -3,6 +3,7 @@
 //! optionally their `.minecraft/assets` folder (for files vanilla downloads separately, such
 //! as the title-screen panorama).
 
+pub mod download;
 pub mod font;
 pub mod lang;
 pub mod png;
@@ -48,7 +49,8 @@ impl ObjectStore {
 
 pub struct Assets {
     jar: zip::Zip,
-    objects: Option<ObjectStore>,
+    /// Downloaded objects; re-read when a download brings the index.
+    objects: std::sync::RwLock<Option<ObjectStore>>,
 }
 
 /// Asset index used by 1.20.4.
@@ -72,11 +74,26 @@ impl Assets {
             return Err("this jar is not a Minecraft 1.20.x client (missing GUI assets)".into());
         }
         let objects = assets_dir.and_then(|d| ObjectStore::open(d, ASSET_INDEX));
-        Ok(Assets { jar, objects })
+        Ok(Assets {
+            jar,
+            objects: std::sync::RwLock::new(objects),
+        })
     }
 
     pub fn has_object_store(&self) -> bool {
-        self.objects.is_some()
+        self.objects.read().unwrap().is_some()
+    }
+
+    /// Use the objects in `dir` (after a download wrote its index).
+    pub fn reload_objects(&self, dir: &Path) {
+        if let Some(o) = ObjectStore::open(dir, ASSET_INDEX) {
+            *self.objects.write().unwrap() = Some(o);
+        }
+    }
+
+    /// A downloaded resource by its index name, e.g. `minecraft/sounds.json`.
+    pub fn object(&self, resource: &str) -> Option<Vec<u8>> {
+        self.objects.read().unwrap().as_ref()?.read(resource)
     }
 
     /// Raw file from the jar (`assets/minecraft/...`).
@@ -93,9 +110,7 @@ impl Assets {
             return from_jar;
         }
         let from_objects = self
-            .objects
-            .as_ref()
-            .and_then(|o| o.read(&format!("minecraft/textures/{name}.png")))
+            .object(&format!("minecraft/textures/{name}.png"))
             .and_then(|b| png::decode(&b).ok());
         from_objects.or(from_jar)
     }

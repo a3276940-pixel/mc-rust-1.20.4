@@ -8,5 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 mc-protocol.workspace = true
+mc-platform.workspace = true
 # Raw DEFLATE for zip entries and zlib for PNG; already used by mc-protocol.
 miniz_oxide = "0.8"

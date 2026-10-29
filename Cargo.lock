@@ -759,6 +759,7 @@ dependencies = [
 name = "mc-assets"
 version = "0.1.0"
 dependencies = [
+ "mc-platform",
  "mc-protocol",
  "miniz_oxide",
 ]

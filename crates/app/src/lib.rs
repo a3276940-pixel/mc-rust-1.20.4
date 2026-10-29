@@ -3,6 +3,7 @@
 //! Platform front-ends feed `Input`s and call `frame`; they never see screens or sessions.
 
 mod block_entities;
+mod controls;
 mod entities;
 mod env;
 pub mod gfx;
@@ -17,8 +18,9 @@ pub mod widgets;
 use gfx::{Gfx, Sprite};
 use mc_assets::{Assets, Lang};
 use mc_client::{Account, Event, Session, SessionConfig, Translator};
+use mc_input::pojav::PojavControls;
 pub use mc_input::GameKey;
-use mc_input::{Keys, TouchControls};
+use mc_input::Keys;
 use mc_physics::{Outgoing, Player};
 use mc_platform::{Level, Platform};
 use mc_protocol::packets::play;
@@ -103,14 +105,46 @@ pub enum Input {
         right: bool,
         down: bool,
     },
+    /// A mouse button over a screen (0 left, 1 right, 2 middle), at physical pixels.
+    PointerButton {
+        x: f32,
+        y: f32,
+        button: u8,
+    },
+    PointerRelease {
+        x: f32,
+        y: f32,
+        button: u8,
+    },
+    /// A key binding pressed (E, Q, F, F5, middle click).
+    Action(GameAction),
+    /// Tab held or released: the player list.
+    PlayerList(bool),
+}
+
+/// Key bindings beyond movement, handled like `Minecraft.handleKeybinds`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameAction {
+    Inventory,
+    CameraType,
+    /// Drop one item (Q); `DropStack` with Ctrl.
+    Drop,
+    DropStack,
+    SwapHands,
+    PickBlock,
 }
 
 pub struct AppConfig {
     pub data_dir: PathBuf,
     /// False on iOS, where apps must not quit themselves.
     pub allow_quit: bool,
-    /// Touch devices get on-screen chat/pause buttons in game.
+    /// Touch devices get PojavLauncher's on-screen controls.
     pub touch: bool,
+    /// Physical pixels per point (UIKit's screen scale); 1 on the desktop.
+    pub ui_scale: f32,
+    /// Where to download the files vanilla keeps outside the jar (panorama, sounds,
+    /// languages), if they should be downloaded.
+    pub asset_downloads: Option<PathBuf>,
 }
 
 /// A connection and the world state it feeds.
@@ -283,23 +317,38 @@ pub struct App {
     /// Chunks; sent to the server in Client Information.
     pub(crate) render_distance: i32,
     pub(crate) view: WorldView,
-    /// Pointer position (GUI px) while dragging to look around in game.
-    look_drag: Option<(f32, f32)>,
-    /// Held movement keys and the touch controls.
+    /// Held movement keys (as the keyboard has them; read only while playing).
     keys: Keys,
-    pub(crate) touch: TouchControls,
-    /// The touch that acts as the pointer on menus and on-screen buttons.
-    primary_touch: Option<u64>,
+    /// PojavLauncher's touch controls.
+    pub(crate) controls: PojavControls,
+    /// Tab: the player list is shown.
+    pub(crate) player_list_held: bool,
+    /// The keyboard was asked for with Pojav's keyboard button or gesture.
+    pub(crate) keyboard_forced: bool,
+    /// Haptic taps for the shell to play: bit 0 light, bit 1 medium.
+    pub(crate) haptics: u8,
     pub(crate) show_debug: bool,
     /// Attack/use clicks and held buttons from the mouse and touch gestures, for the next tick.
     buttons: interact::Buttons,
     /// Last frame's renderer statistics and smoothed frame rate, for the debug overlay.
     pub(crate) world_stats: mc_render::WorldStats,
     pub(crate) fps: f32,
+    /// Asset download in progress (or finished), and whether its index was taken up.
+    pub(crate) downloads: Option<std::sync::Arc<mc_assets::download::Progress>>,
+    downloads_indexed: bool,
 }
 
-/// Camera turn for touch and mouse drags: a full-width drag turns roughly 180 degrees.
-const TOUCH_DEGREES_PER_GUI_PX: f32 = 0.5;
+/// HTTPS through the platform, for threads that need to own it.
+struct PlatformHttp(Arc<dyn Platform>);
+
+impl mc_platform::HttpClient for PlatformHttp {
+    fn send(&self, req: &mc_platform::HttpRequest) -> Result<mc_platform::HttpResponse, String> {
+        self.0
+            .http()
+            .ok_or_else(|| "no HTTPS on this platform".to_owned())?
+            .send(req)
+    }
+}
 
 /// One game tick.
 const TICK: f32 = 0.05;
@@ -375,7 +424,20 @@ impl App {
                 servers.len()
             ),
         );
+        let downloads = cfg
+            .asset_downloads
+            .clone()
+            .filter(|_| platform.http().is_some())
+            .map(|dir| {
+                platform.log(
+                    Level::Info,
+                    &format!("checking game assets in {}", dir.display()),
+                );
+                mc_assets::download::start(dir, Arc::new(PlatformHttp(platform.clone())))
+            });
         Ok(App {
+            downloads,
+            downloads_indexed: false,
             assets,
             icons: std::collections::HashMap::new(),
             entity_textures: std::collections::HashMap::new(),
@@ -406,10 +468,11 @@ impl App {
             taps: 0,
             render_distance,
             view,
-            look_drag: None,
             keys: Keys::default(),
-            touch: TouchControls::default(),
-            primary_touch: None,
+            controls: PojavControls::default(),
+            player_list_held: false,
+            keyboard_forced: false,
+            haptics: 0,
             show_debug: false,
             buttons: interact::Buttons::default(),
             world_stats: Default::default(),
@@ -423,7 +486,22 @@ impl App {
 
     /// True while a text field or chat has focus (iOS shows the keyboard).
     pub fn wants_text_input(&self) -> bool {
-        self.screen.has_focused_field()
+        self.screen.has_focused_field() || self.keyboard_forced
+    }
+
+    /// Physical pixels per point (the touch controls are laid out in points).
+    pub fn set_ui_scale(&mut self, scale: f32) {
+        self.cfg.ui_scale = scale;
+    }
+
+    /// The user put the on-screen keyboard away.
+    pub fn keyboard_dismissed(&mut self) {
+        self.keyboard_hidden();
+    }
+
+    /// Haptic taps requested since the last call: bit 0 light, bit 1 medium.
+    pub fn take_haptics(&mut self) -> u8 {
+        std::mem::take(&mut self.haptics)
     }
 
     pub(crate) fn tr(&self, key: &str) -> String {
@@ -440,13 +518,6 @@ impl App {
             Input::PointerMove { x, y } => {
                 let (gx, gy) = to_gui(x, y, self.scale);
                 self.mouse = Some((gx, gy));
-                if let Some((lx, ly)) = self.look_drag {
-                    self.turn(
-                        (gx - lx) * TOUCH_DEGREES_PER_GUI_PX,
-                        (gy - ly) * TOUCH_DEGREES_PER_GUI_PX,
-                    );
-                    self.look_drag = Some((gx, gy));
-                }
             }
             Input::PointerLeave => self.mouse = None,
             Input::PointerDown { x, y } => {
@@ -469,13 +540,25 @@ impl App {
                     if let Some(g) = &mut self.game {
                         g.selected = slot;
                     }
-                } else if matches!(self.screen, Screen::Game) && !self.button_at(gx, gy) {
-                    self.look_drag = Some((gx, gy));
                 } else {
                     self.click(gx, gy);
                 }
             }
-            Input::PointerUp { .. } => self.look_drag = None,
+            Input::PointerUp { .. } => {}
+            Input::PointerButton { x, y, button } => {
+                let (gx, gy) = to_gui(x, y, self.scale);
+                self.mouse = Some((gx, gy));
+                if button == 0 {
+                    self.input(Input::PointerDown { x, y });
+                }
+            }
+            Input::PointerRelease { x, y, button } => {
+                if button == 0 {
+                    self.input(Input::PointerUp { x, y });
+                }
+            }
+            Input::Action(a) => self.game_action(a),
+            Input::PlayerList(down) => self.player_list_held = down,
             Input::Scroll { lines } if matches!(self.screen, Screen::Game) => {
                 // Inventory.swapPaint: wheel up selects the slot to the left.
                 if let Some(g) = &mut self.game {
@@ -519,46 +602,46 @@ impl App {
         }
     }
 
-    /// Multi-touch: in game, fingers drive the touch controls unless they land on an on-screen
-    /// button; elsewhere the first finger acts as the mouse pointer.
-    fn touch_event(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) {
-        let (gx, gy) = (x / self.scale, y / self.scale);
-        let t = self.start.elapsed().as_secs_f64();
-        match phase {
-            TouchPhase::Began => {
-                let in_game = matches!(self.screen, Screen::Game);
-                if let Some(slot) = self.hotbar_slot_at(gx, gy).filter(|_| in_game) {
-                    if let Some(g) = &mut self.game {
-                        g.selected = slot;
+    /// Key bindings from `Minecraft.handleKeybinds`, while playing.
+    fn game_action(&mut self, a: GameAction) {
+        if !matches!(self.screen, Screen::Game) {
+            return;
+        }
+        let Some(g) = &mut self.game else { return };
+        let spectator = g.game_mode == 3;
+        match a {
+            GameAction::Drop | GameAction::DropStack if !spectator => {
+                // LocalPlayer.drop: Inventory.removeFromSelected, then the swing if anything went.
+                let full = a == GameAction::DropStack;
+                let slot = &mut g.inventory[36 + g.selected as usize];
+                let dropped = match slot {
+                    Some(s) if full || s.count <= 1 => slot.take().is_some(),
+                    Some(s) => {
+                        s.count -= 1;
+                        true
                     }
-                } else if in_game && !self.button_at(gx, gy) {
-                    self.taps += 1;
-                    self.touch.down(id, gx, gy, t);
-                } else if self.primary_touch.is_none() {
-                    self.primary_touch = Some(id);
-                    self.input(Input::PointerMove { x, y });
-                    self.input(Input::PointerDown { x, y });
+                    None => false,
+                };
+                let _ = g.session.send(&play::PlayerAction {
+                    status: if full { 3 } else { 4 },
+                    pos: mc_protocol::codec::BlockPos { x: 0, y: 0, z: 0 },
+                    face: 0,
+                    sequence: 0,
+                });
+                if dropped {
+                    g.hand.swing();
+                    let _ = g.session.send(&play::SwingArm(0));
                 }
             }
-            TouchPhase::Moved => {
-                if self.primary_touch == Some(id) {
-                    self.input(Input::PointerMove { x, y });
-                } else {
-                    self.touch.moved(id, gx, gy);
-                }
+            GameAction::SwapHands if !spectator => {
+                let _ = g.session.send(&play::PlayerAction {
+                    status: 6,
+                    pos: mc_protocol::codec::BlockPos { x: 0, y: 0, z: 0 },
+                    face: 0,
+                    sequence: 0,
+                });
             }
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                if self.primary_touch == Some(id) {
-                    self.primary_touch = None;
-                    self.input(Input::PointerUp { x, y });
-                    // No hover on touch screens: forget the pointer so buttons don't stay lit.
-                    self.input(Input::PointerLeave);
-                } else if phase == TouchPhase::Ended {
-                    self.touch.up(id, t);
-                } else {
-                    self.touch.cancel(id);
-                }
-            }
+            _ => {}
         }
     }
 
@@ -659,6 +742,7 @@ impl App {
             self.fps = self.fps * 0.95 + (1.0 / dt) * 0.05;
         }
         self.world_stats = renderer.world_stats();
+        self.poll_downloads(renderer);
         self.poll_pings(renderer);
         self.poll_game(renderer);
         if let Some(g) = &mut self.game {
@@ -666,7 +750,6 @@ impl App {
             self.view.tick_animations(renderer, g.pending_ticks);
             g.pending_ticks = 0;
         }
-        self.touch.set_layout(self.gui_w, self.gui_h);
         self.tick_game(dt);
         self.prepare_icons(renderer);
         let mut d = DrawList::new(self.gui_w, self.gui_h);
@@ -933,6 +1016,31 @@ impl App {
         }
         self.draw(&mut d);
         d
+    }
+
+    /// Take up downloaded assets as they arrive: the index, then the panorama.
+    fn poll_downloads(&mut self, renderer: &mut Renderer) {
+        use std::sync::atomic::Ordering;
+        let (Some(p), Some(dir)) = (&self.downloads, &self.cfg.asset_downloads) else {
+            return;
+        };
+        if !self.downloads_indexed && p.index_ready.load(Ordering::Acquire) {
+            self.downloads_indexed = true;
+            self.assets.reload_objects(dir);
+        }
+        if !self.has_panorama && self.downloads_indexed && p.panorama_ready.load(Ordering::Acquire)
+        {
+            self.has_panorama = load_panorama(&self.assets, renderer);
+        }
+        if p.finished.load(Ordering::Acquire) {
+            match p.error.lock().unwrap().take() {
+                Some(e) => self
+                    .platform
+                    .log(Level::Warn, &format!("asset download: {e}")),
+                None => self.platform.log(Level::Info, "game assets complete"),
+            }
+            self.downloads = None;
+        }
     }
 
     /// Re-ping every saved server (Refresh, and on entering the list).
@@ -1349,27 +1457,11 @@ impl App {
     /// Run the 20 Hz client ticks this frame owes (at most 10, like vanilla) and apply the
     /// camera drag from touch, which vanilla applies every frame rather than every tick.
     fn tick_game(&mut self, dt: f32) {
-        let t = self.start.elapsed().as_secs_f64();
-        self.touch.update(t);
-        let (lx, ly) = self.touch.take_look();
-        if lx != 0.0 || ly != 0.0 {
-            self.turn(lx * TOUCH_DEGREES_PER_GUI_PX, ly * TOUCH_DEGREES_PER_GUI_PX);
-        }
+        self.update_controls();
+        // Vanilla releases key bindings while a screen is open and re-reads the keys' real
+        // state when it closes (KeyMapping.releaseAll / setAll): movement applies only while
+        // playing, from the keys as they are held.
         let playing = matches!(self.screen, Screen::Game);
-        if !playing {
-            // Vanilla releases movement keys while a screen is open.
-            self.keys.clear();
-            self.touch.cancel_all();
-        }
-        for a in self.touch.take_actions() {
-            match a {
-                mc_input::Action::Attack => {
-                    self.buttons.attack_clicks += 1;
-                    self.buttons.tap = true;
-                }
-                mc_input::Action::Use => self.buttons.use_clicks += 1,
-            }
-        }
         if !playing {
             self.buttons = interact::Buttons::default();
         }
@@ -1381,7 +1473,7 @@ impl App {
             return;
         }
         let m = if playing {
-            self.keys.movement().merge(self.touch.movement())
+            self.keys.movement()
         } else {
             mc_input::Movement::default()
         };

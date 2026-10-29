@@ -1,7 +1,7 @@
 //! C ABI for the full app on iOS: the shell owns a `CAMetalLayer`, a display link, touches and
 //! the keyboard; everything else runs here. Header: `ios/mcclient.h`.
 
-use mc_app::{App, AppConfig, GameKey, Input, Key, TouchPhase};
+use mc_app::{App, AppConfig, GameAction, GameKey, Input, Key, TouchPhase};
 use mc_assets::Assets;
 use mc_platform::{Level, Platform};
 use mc_render::{Gpu, Renderer};
@@ -23,6 +23,77 @@ impl FileLog {
             file: Mutex::new(file),
             start: std::time::Instant::now(),
         }
+    }
+
+    #[cfg(target_os = "ios")]
+    fn http(&self) -> Option<&dyn mc_platform::HttpClient> {
+        Some(&ShellHttp)
+    }
+}
+
+/// HTTPS through the shell's NSURLSession (`mcc_shell_http` in ios/main.m).
+#[cfg(target_os = "ios")]
+struct ShellHttp;
+
+#[cfg(target_os = "ios")]
+extern "C" {
+    fn mcc_shell_http(
+        method: *const c_char,
+        url: *const c_char,
+        headers: *const c_char,
+        body: *const u8,
+        body_len: usize,
+        ctx: *mut c_void,
+        sink: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    ) -> i32;
+}
+
+#[cfg(target_os = "ios")]
+unsafe extern "C" fn http_sink(ctx: *mut c_void, data: *const u8, len: usize) {
+    let out = &mut *(ctx as *mut Vec<u8>);
+    if !data.is_null() {
+        out.extend_from_slice(std::slice::from_raw_parts(data, len));
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl mc_platform::HttpClient for ShellHttp {
+    fn send(&self, req: &mc_platform::HttpRequest) -> Result<mc_platform::HttpResponse, String> {
+        use std::ffi::CString;
+        let method = CString::new(req.method).map_err(|e| e.to_string())?;
+        let url = CString::new(req.url.as_str()).map_err(|e| e.to_string())?;
+        let headers: String = req
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                format!(
+                    "{k}: {v}
+"
+                )
+            })
+            .collect();
+        let headers = CString::new(headers).map_err(|e| e.to_string())?;
+        let mut body = Vec::new();
+        // SAFETY: the C strings and buffers live across the blocking call; the sink only
+        // appends to `body`.
+        let status = unsafe {
+            mcc_shell_http(
+                method.as_ptr(),
+                url.as_ptr(),
+                headers.as_ptr(),
+                req.body.as_ptr(),
+                req.body.len(),
+                &mut body as *mut Vec<u8> as *mut c_void,
+                http_sink,
+            )
+        };
+        if status < 0 {
+            return Err(format!("{}: {}", req.url, String::from_utf8_lossy(&body)));
+        }
+        Ok(mc_platform::HttpResponse {
+            status: status as u16,
+            body,
+        })
     }
 }
 
@@ -138,9 +209,11 @@ pub unsafe extern "C" fn mcc_app_create(
         surface.configure(&gpu.device, &config);
         let mut renderer = Renderer::new(gpu, format);
         let cfg = AppConfig {
+            asset_downloads: Some(docs.join("assets")),
             data_dir: docs,
             allow_quit: false,
             touch: true,
+            ui_scale: 2.0,
         };
         let app = App::new(Arc::new(assets), &mut renderer, platform.clone(), cfg)?;
         Ok(McApp {
@@ -324,6 +397,68 @@ pub unsafe extern "C" fn mcc_app_key(a: *mut McApp, key: i32) {
 #[no_mangle]
 pub unsafe extern "C" fn mcc_app_wants_keyboard(a: *const McApp) -> bool {
     a.as_ref().is_some_and(|a| a.app.wants_text_input())
+}
+
+/// The user dismissed the on-screen keyboard: text fields lose focus.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_keyboard_hidden(a: *mut McApp) {
+    if let Some(a) = a.as_mut() {
+        a.app.keyboard_dismissed();
+    }
+}
+
+/// Physical pixels per point (`UIScreen.nativeScale`), for the touch controls' layout.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_set_ui_scale(a: *mut McApp, scale: f32) {
+    if let Some(a) = a.as_mut() {
+        a.app.set_ui_scale(scale);
+    }
+}
+
+/// Haptic taps the controls asked for since the last call: bit 0 light, bit 1 medium.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_take_haptics(a: *mut McApp) -> u8 {
+    a.as_mut().map_or(0, |a| a.app.take_haptics())
+}
+
+/// Key bindings from a hardware keyboard: 0 inventory, 1 camera type, 2 drop, 3 drop stack,
+/// 4 swap hands, 5 pick block.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_action(a: *mut McApp, action: i32) {
+    let Some(a) = a.as_mut() else { return };
+    let action = match action {
+        0 => GameAction::Inventory,
+        1 => GameAction::CameraType,
+        2 => GameAction::Drop,
+        3 => GameAction::DropStack,
+        4 => GameAction::SwapHands,
+        5 => GameAction::PickBlock,
+        _ => return,
+    };
+    a.app.input(Input::Action(action));
+}
+
+/// The player list key (Tab) held or released.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_player_list(a: *mut McApp, down: bool) {
+    if let Some(a) = a.as_mut() {
+        a.app.input(Input::PlayerList(down));
+    }
 }
 
 /// # Safety

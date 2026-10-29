@@ -355,6 +355,19 @@ impl Gfx {
         self.text_impl(d, s, x, y, color, true, t);
     }
 
+    /// Text through a point transform, without the shadow.
+    pub fn text_transformed_plain(
+        &self,
+        d: &mut DrawList,
+        s: &str,
+        x: f32,
+        y: f32,
+        color: Argb,
+        t: &dyn Fn([f32; 2]) -> [f32; 2],
+    ) {
+        self.text_impl(d, s, x, y, color, false, t);
+    }
+
     pub fn wrap(&self, s: &str, max: f32) -> Vec<String> {
         self.font.wrap(s, max)
     }

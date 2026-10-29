@@ -30,7 +30,26 @@ void mcc_app_key(McApp *app, int32_t key);
 // 5 sneak, 6 sprint.
 void mcc_app_game_key(McApp *app, int32_t key, bool down);
 bool mcc_app_wants_keyboard(const McApp *app);
+// The user put the on-screen keyboard away: text fields lose focus.
+void mcc_app_keyboard_hidden(McApp *app);
+// Physical pixels per point, for PojavLauncher's control layout.
+void mcc_app_set_ui_scale(McApp *app, float scale);
+// Haptic taps requested since the last call: bit 0 light, bit 1 medium.
+uint8_t mcc_app_take_haptics(McApp *app);
+// Key bindings: 0 inventory, 1 camera type, 2 drop, 3 drop stack, 4 swap hands, 5 pick block.
+void mcc_app_action(McApp *app, int32_t action);
+// The player list key (Tab) held or released.
+void mcc_app_player_list(McApp *app, bool down);
 void mcc_app_free(McApp *app);
+
+// ---- Implemented by the shell, called by Rust ----
+
+// Blocking HTTP request from a background thread. headers: "Key: Value
+" lines. The body
+// (or an error message) is passed to sink, possibly in pieces. Returns the status code, or -1
+// if the request failed.
+int32_t mcc_shell_http(const char *method, const char *url, const char *headers, const uint8_t *body,
+                       size_t body_len, void *ctx, void (*sink)(void *ctx, const uint8_t *data, size_t len));
 
 // ---- Step-1 console API (crates/ffi/src/lib.rs), kept for debugging ----
 

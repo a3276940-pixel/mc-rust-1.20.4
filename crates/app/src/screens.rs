@@ -63,8 +63,6 @@ enum Action {
     ReturnToGame,
     Disconnect,
     OpenChat,
-    Pause,
-    ToggleDebug,
     Noop,
 }
 
@@ -237,17 +235,7 @@ impl App {
                 Action::ToServerList,
                 Button::new(cx - 100.0, (h / 2.0).floor() + 40.0, 200.0, t("gui.toMenu")),
             )],
-            Screen::Game => {
-                if self.cfg.touch {
-                    vec![
-                        (Action::ToggleDebug, Button::new(w - 90.0, 4.0, 22.0, "F3")),
-                        (Action::OpenChat, Button::new(w - 64.0, 4.0, 36.0, "Chat")),
-                        (Action::Pause, Button::new(w - 24.0, 4.0, 20.0, "II")),
-                    ]
-                } else {
-                    Vec::new()
-                }
-            }
+            Screen::Game => Vec::new(),
             Screen::Pause => {
                 let y = (h / 4.0).floor() + 8.0;
                 vec![
@@ -411,8 +399,6 @@ impl App {
                     field: TextField::new("", 256).focused(),
                 }
             }
-            Action::Pause => self.screen = Screen::Pause,
-            Action::ToggleDebug => self.show_debug = !self.show_debug,
         }
     }
 
@@ -422,11 +408,6 @@ impl App {
             scroll: 0.0,
         };
         self.refresh_pings();
-    }
-
-    /// True if an active button is under the point (in game, other touches turn the camera).
-    pub(crate) fn button_at(&self, mx: f32, my: f32) -> bool {
-        self.buttons().iter().any(|(_, b)| b.clicked(mx, my))
     }
 
     pub(crate) fn click(&mut self, mx: f32, my: f32) {
@@ -443,10 +424,9 @@ impl App {
                 .iter()
                 .map(|&(x, y, w, h)| mx >= x && my >= y && mx < x + w && my < y + h)
                 .collect();
-            if hit.iter().any(|&h| h) {
-                for (f, h) in self.screen.fields().into_iter().zip(hit) {
-                    f.focused = h;
-                }
+            // Screen.mouseClicked: focus goes to the clicked field, or nowhere.
+            for (f, h) in self.screen.fields().into_iter().zip(hit) {
+                f.focused = h;
             }
         }
         // Server list rows.
@@ -476,6 +456,18 @@ impl App {
             (self.servers.len() as f32 * ROW_H + 8.0 - (self.list_bottom() - LIST_TOP)).max(0.0);
         if let Screen::Multiplayer { scroll, .. } = &mut self.screen {
             *scroll = (*scroll - lines * ROW_H / 2.0).clamp(0.0, max);
+        }
+    }
+
+    /// The on-screen keyboard was put away (iOS): fields lose focus; chat closes.
+    pub(crate) fn keyboard_hidden(&mut self) {
+        self.keyboard_forced = false;
+        if matches!(self.screen, Screen::Chat { .. }) {
+            self.screen = Screen::Game;
+            return;
+        }
+        for f in self.screen.fields() {
+            f.focused = false;
         }
     }
 
@@ -618,17 +610,6 @@ impl App {
         for (_, b) in self.buttons() {
             b.draw(g, d, mouse);
         }
-        if self.cfg.touch {
-            // Tiny diagnostics readout: frames advancing + taps arriving.
-            let s = format!("f{} t{}", self.frames, self.taps);
-            g.text_plain(
-                d,
-                &s,
-                ((w - g.width(&s)) / 2.0).floor(),
-                h - 9.0,
-                0x80FFFFFF,
-            );
-        }
         if let Screen::Chat { field } = &self.screen {
             g.fill(d, 2.0, h - 14.0, w - 4.0, 12.0, 0x80000000);
             let mut f = field.clone();
@@ -640,6 +621,9 @@ impl App {
                 if (time / 300) % 2 == 0 { "_" } else { "" }
             );
             g.text(d, &shown, 4.0, h - 12.0, 0xE0E0E0);
+        }
+        if self.cfg.touch {
+            self.draw_touch_controls(d);
         }
     }
 
@@ -654,6 +638,13 @@ impl App {
             }
         } else {
             g.dirt(d, 0.0, 0.0, w, h, 64);
+        }
+        if let Some(p) = &self.downloads {
+            let s = format!(
+                "Downloading game assets: {}%",
+                (p.fraction() * 100.0) as u32
+            );
+            g.text(d, &s, 2.0, 2.0, 0xFFFFFF);
         }
         // LogoRenderer: 256x44 logo at y=30, edition strip overlapping its bottom.
         let cx = (w / 2.0).floor();
@@ -838,9 +829,6 @@ impl App {
         }
         if let Some(game) = &self.game {
             self.draw_hud(d, game);
-            if self.cfg.touch && matches!(self.screen, Screen::Game) {
-                self.draw_touch_controls(d);
-            }
             if self.show_debug {
                 self.draw_debug(d, game);
             }
@@ -953,51 +941,6 @@ impl App {
                 g.blit(d, "gui/sprites/hud/food_half", x, y, 9.0, 9.0);
             }
         }
-    }
-
-    /// Joystick bottom-left, jump and sneak bottom-right (see `mc_input::Layout`).
-    fn draw_touch_controls(&self, d: &mut DrawList) {
-        let g = &self.gfx;
-        let l = &self.touch.layout;
-        let (cx, cy) = l.stick_center;
-        let r = l.stick_radius;
-        g.fill(d, cx - r, cy - r, 2.0 * r, 2.0 * r, 0x40000000);
-        g.fill(d, cx - r, cy - r, 2.0 * r, 1.0, 0x60FFFFFF);
-        g.fill(d, cx - r, cy + r - 1.0, 2.0 * r, 1.0, 0x60FFFFFF);
-        g.fill(d, cx - r, cy - r, 1.0, 2.0 * r, 0x60FFFFFF);
-        g.fill(d, cx + r - 1.0, cy - r, 1.0, 2.0 * r, 0x60FFFFFF);
-        let (kx, ky) = self.touch.knob();
-        let k = 9.0;
-        let sprint = self.touch.movement().sprint;
-        g.fill(
-            d,
-            cx + kx - k,
-            cy + ky - k,
-            2.0 * k,
-            2.0 * k,
-            if sprint { 0xB0FFD040 } else { 0xA0FFFFFF },
-        );
-        let button = |rect: mc_input::Rect, label: &str, on: bool, d: &mut DrawList| {
-            g.fill(
-                d,
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                if on { 0x90FFFFFF } else { 0x50000000 },
-            );
-            g.fill(d, rect.x, rect.y, rect.w, 1.0, 0x60FFFFFF);
-            g.fill(d, rect.x, rect.y + rect.h - 1.0, rect.w, 1.0, 0x60FFFFFF);
-            g.text_centered(
-                d,
-                label,
-                rect.x + rect.w / 2.0,
-                rect.y + (rect.h - 8.0) / 2.0,
-                if on { 0x202020 } else { 0xFFFFFF },
-            );
-        };
-        button(l.jump, "^", self.touch.jump_held(), d);
-        button(l.sneak, "v", self.touch.sneak_on, d);
     }
 
     fn draw_debug(&self, d: &mut DrawList, game: &crate::Game) {

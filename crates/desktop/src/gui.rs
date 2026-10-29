@@ -10,7 +10,7 @@
 //! In the window, WASD (by physical key position, so any keyboard layout works), space,
 //! shift and ctrl move; the mouse is captured in game; F3 toggles the debug overlay.
 
-use mc_app::{App, AppConfig, GameKey, Input, Key};
+use mc_app::{App, AppConfig, GameAction, GameKey, Input, Key, TouchPhase};
 use mc_assets::Assets;
 use mc_platform::{Level, Platform};
 use mc_render::{Gpu, Renderer};
@@ -34,6 +34,54 @@ impl Platform for Log {
             eprintln!("[{:8.3}] {level:5} {msg}", self.0.elapsed().as_secs_f64());
         }
     }
+
+    fn http(&self) -> Option<&dyn mc_platform::HttpClient> {
+        Some(&Curl)
+    }
+}
+
+/// HTTPS for the debug build through the system's curl (Windows 10+ and Linux have it).
+struct Curl;
+
+impl mc_platform::HttpClient for Curl {
+    fn send(&self, req: &mc_platform::HttpRequest) -> Result<mc_platform::HttpResponse, String> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("curl");
+        cmd.args(["-sS", "-L", "--max-time", "60", "-X", req.method])
+            .args(["-w", "%{stderr}%{http_code}"]);
+        for (k, v) in &req.headers {
+            cmd.arg("-H").arg(format!("{k}: {v}"));
+        }
+        if !req.body.is_empty() {
+            cmd.args(["--data-binary", ""]);
+        }
+        let mut child = cmd
+            .arg(&req.url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("curl: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&req.body);
+        }
+        let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        let status: u16 = err
+            .trim()
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if !out.status.success() || status == 0 {
+            return Err(format!("{}: {}", req.url, err.trim()));
+        }
+        Ok(mc_platform::HttpResponse {
+            status,
+            body: out.stdout,
+        })
+    }
 }
 
 struct Args {
@@ -43,6 +91,9 @@ struct Args {
     screenshot: Option<PathBuf>,
     size: (u32, u32),
     script: String,
+    /// Emulate a touch screen: PojavLauncher's controls, the mouse acting as one finger.
+    touch: bool,
+    ui_scale: f32,
 }
 
 fn parse_args() -> Args {
@@ -55,6 +106,8 @@ fn parse_args() -> Args {
         screenshot: None,
         size: (854, 480),
         script: String::new(),
+        touch: false,
+        ui_scale: 1.0,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut it = args.into_iter();
@@ -78,6 +131,8 @@ fn parse_args() -> Args {
                 );
             }
             "--script" => a.script = v(),
+            "--touch" => a.touch = true,
+            "--ui-scale" => a.ui_scale = v().parse().unwrap_or_else(|_| fail("bad --ui-scale")),
             _ => fail(&format!("unknown argument {k}")),
         }
     }
@@ -103,7 +158,17 @@ fn open_assets(a: &Args) -> Assets {
         .jar
         .clone()
         .unwrap_or_else(|| fail("no 1.20.4 client jar found; pass --jar PATH"));
-    Assets::open(&jar, a.assets.as_deref()).unwrap_or_else(|e| fail(&e))
+    let downloaded = a.data.join("assets");
+    let dir = a
+        .assets
+        .clone()
+        .or_else(|| downloaded.exists().then_some(downloaded));
+    Assets::open(&jar, dir.as_deref()).unwrap_or_else(|e| fail(&e))
+}
+
+/// Without a `.minecraft/assets` folder, download one into the data folder like a launcher.
+fn asset_downloads(a: &Args) -> Option<PathBuf> {
+    a.assets.is_none().then(|| a.data.join("assets"))
 }
 
 fn main() {
@@ -159,6 +224,20 @@ fn run_step(app: &mut App, step: &str, scale: f32) -> Duration {
             app.input(Input::PointerUp { x: p(x2), y: p(y2) });
         }
         ["wait", ms] => return Duration::from_millis(ms.parse().unwrap_or(0)),
+        // Fingers, in physical pixels: tdown/tmove/tup ID X Y.
+        [t @ ("tdown" | "tmove" | "tup"), id, x, y] => {
+            let phase = match *t {
+                "tdown" => TouchPhase::Began,
+                "tmove" => TouchPhase::Moved,
+                _ => TouchPhase::Ended,
+            };
+            app.input(Input::Touch {
+                id: id.parse().unwrap_or(0),
+                phase,
+                x: x.parse().unwrap_or(0.0),
+                y: y.parse().unwrap_or(0.0),
+            });
+        }
         ["keydown" | "keyup", k] => {
             let key = game_key_named(k).unwrap_or_else(|| fail(&format!("unknown game key {k}")));
             app.input(Input::GameKey {
@@ -212,7 +291,9 @@ fn screenshot(args: &Args, assets: Arc<Assets>, platform: Arc<dyn Platform>, out
     let cfg = AppConfig {
         data_dir: args.data.clone(),
         allow_quit: true,
-        touch: false,
+        touch: args.touch,
+        ui_scale: args.ui_scale,
+        asset_downloads: asset_downloads(args),
     };
     let mut app =
         App::new(assets.clone(), &mut renderer, platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
@@ -324,6 +405,10 @@ struct State {
     cursor: PhysicalPosition<f64>,
     /// The cursor is captured for mouse look.
     grabbed: bool,
+    /// --touch: the left button is down, acting as a finger.
+    finger: bool,
+    /// Ctrl is held (Ctrl+Q drops the stack).
+    ctrl: bool,
     frames: u32,
     fps_since: Instant,
 }
@@ -372,7 +457,9 @@ impl ApplicationHandler for Gui {
         let cfg = AppConfig {
             data_dir: self.args.data.clone(),
             allow_quit: true,
-            touch: false,
+            touch: self.args.touch,
+            ui_scale: self.args.ui_scale,
+            asset_downloads: asset_downloads(&self.args),
         };
         let app = App::new(
             self.assets.clone(),
@@ -389,6 +476,8 @@ impl ApplicationHandler for Gui {
             app,
             cursor: PhysicalPosition::new(0.0, 0.0),
             grabbed: false,
+            finger: false,
+            ctrl: false,
             frames: 0,
             fps_since: Instant::now(),
         });
@@ -402,6 +491,34 @@ impl ApplicationHandler for Gui {
                 s.config.width = size.width.max(1);
                 s.config.height = size.height.max(1);
                 s.surface.configure(&s.renderer.gpu.device, &s.config);
+            }
+            WindowEvent::CursorMoved { position, .. } if self.args.touch => {
+                s.cursor = position;
+                if s.finger {
+                    s.app.input(Input::Touch {
+                        id: 1,
+                        phase: TouchPhase::Moved,
+                        x: position.x as f32,
+                        y: position.y as f32,
+                    });
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } if self.args.touch => {
+                s.finger = state == ElementState::Pressed;
+                s.app.input(Input::Touch {
+                    id: 1,
+                    phase: if s.finger {
+                        TouchPhase::Began
+                    } else {
+                        TouchPhase::Ended
+                    },
+                    x: s.cursor.x as f32,
+                    y: s.cursor.y as f32,
+                });
             }
             WindowEvent::CursorMoved { position, .. } => {
                 s.cursor = position;
@@ -421,6 +538,46 @@ impl ApplicationHandler for Gui {
                     down: state == ElementState::Pressed,
                 });
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Middle,
+                ..
+            } if s.grabbed => s.app.input(Input::Action(GameAction::PickBlock)),
+            WindowEvent::MouseInput {
+                state,
+                button: button @ (MouseButton::Right | MouseButton::Middle),
+                ..
+            } => {
+                let (x, y) = (s.cursor.x as f32, s.cursor.y as f32);
+                let button = if button == MouseButton::Right { 1 } else { 2 };
+                s.app.input(if state == ElementState::Pressed {
+                    Input::PointerButton { x, y, button }
+                } else {
+                    Input::PointerRelease { x, y, button }
+                });
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if !s.app.wants_text_input()
+                    && event.physical_key == PhysicalKey::Code(KeyCode::Tab) =>
+            {
+                s.app
+                    .input(Input::PlayerList(event.state == ElementState::Pressed));
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && !s.app.wants_text_input()
+                    && matches!(event.physical_key, PhysicalKey::Code(c) if action_key(c).is_some()) =>
+            {
+                if let PhysicalKey::Code(c) = event.physical_key {
+                    if let Some(mut a) = action_key(c) {
+                        if a == GameAction::Drop && s.ctrl {
+                            a = GameAction::DropStack;
+                        }
+                        s.app.input(Input::Action(a));
+                    }
+                }
+            }
+            WindowEvent::ModifiersChanged(m) => s.ctrl = m.state().control_key(),
             WindowEvent::Focused(false) => {
                 for k in [
                     GameKey::Forward,
@@ -622,4 +779,15 @@ fn hotbar_key(code: KeyCode) -> Option<u8> {
         KeyCode::Digit9,
     ];
     keys.iter().position(|k| *k == code).map(|i| i as u8)
+}
+
+/// Key bindings beyond movement: E inventory, Q drop, F swap hands, F5 camera.
+fn action_key(code: KeyCode) -> Option<GameAction> {
+    Some(match code {
+        KeyCode::KeyE => GameAction::Inventory,
+        KeyCode::KeyQ => GameAction::Drop,
+        KeyCode::KeyF => GameAction::SwapHands,
+        KeyCode::F5 => GameAction::CameraType,
+        _ => return None,
+    })
 }

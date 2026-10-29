@@ -60,6 +60,44 @@ static NSString *FindJar(void) {
     return best;
 }
 
+// ---- HTTPS for Rust (mcc_shell_http) ----
+
+int32_t mcc_shell_http(const char *method, const char *url, const char *headers, const uint8_t *body,
+                       size_t body_len, void *ctx, void (*sink)(void *ctx, const uint8_t *data, size_t len)) {
+    NSURL *u = [NSURL URLWithString:@(url)];
+    if (!u) {
+        const char *m = "bad URL";
+        sink(ctx, (const uint8_t *)m, strlen(m));
+        return -1;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
+    req.HTTPMethod = @(method);
+    req.timeoutInterval = 30;
+    for (NSString *line in [@(headers) componentsSeparatedByString:@"
+"]) {
+        NSRange r = [line rangeOfString:@": "];
+        if (r.location == NSNotFound) continue;
+        [req setValue:[line substringFromIndex:r.location + 2] forHTTPHeaderField:[line substringToIndex:r.location]];
+    }
+    if (body_len > 0) req.HTTPBody = [NSData dataWithBytes:body length:body_len];
+    __block int32_t status = -1;
+    __block NSData *result = nil;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [[NSURLSession.sharedSession dataTaskWithRequest:req
+                                   completionHandler:^(NSData *data, NSURLResponse *resp, NSError *error) {
+        if (error) {
+            result = [error.localizedDescription dataUsingEncoding:NSUTF8StringEncoding];
+        } else {
+            status = (int32_t)((NSHTTPURLResponse *)resp).statusCode;
+            result = data;
+        }
+        dispatch_semaphore_signal(done);
+    }] resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    if (result.length) sink(ctx, result.bytes, result.length);
+    return status;
+}
+
 // ---- Hardware keyboard while playing ----
 
 // Movement keys by HID usage (physical position, so any layout works): 0 forward, 1 back,
@@ -73,6 +111,19 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
         case UIKeyboardHIDUsageKeyboardSpacebar: return 4;
         case UIKeyboardHIDUsageKeyboardLeftShift: return 5;
         case UIKeyboardHIDUsageKeyboardLeftControl: return 6;
+        default: return -1;
+    }
+}
+
+// Other key bindings (see mcc_app_action): 0 inventory (E), 1 camera (F5), 2 drop (Q),
+// 4 swap hands (F); 100 the player list (Tab, held).
+static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
+    switch (p.key.keyCode) {
+        case UIKeyboardHIDUsageKeyboardE: return 0;
+        case UIKeyboardHIDUsageKeyboardF5: return 1;
+        case UIKeyboardHIDUsageKeyboardQ: return (p.key.modifierFlags & UIKeyModifierControl) ? 3 : 2;
+        case UIKeyboardHIDUsageKeyboardF: return 4;
+        case UIKeyboardHIDUsageKeyboardTab: return 100;
         default: return -1;
     }
 }
@@ -96,6 +147,15 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
             if (k >= 0 && self.app) {
                 mcc_app_game_key(self.app, k, down);
                 handled = YES;
+                continue;
+            }
+            int a = p.key ? ActionFor(p) : -1;
+            if (a == 100 && self.app) {
+                mcc_app_player_list(self.app, down);
+                handled = YES;
+            } else if (a >= 0 && self.app) {
+                if (down) mcc_app_action(self.app, a);
+                handled = YES;
             }
         }
     }
@@ -118,6 +178,7 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
 
 @interface GameView : UIView <UIKeyInput>
 @property(nonatomic, assign) McApp *app;
+- (CGFloat)pixelScale;
 @end
 
 @implementation GameView
@@ -159,6 +220,14 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
 - (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { [self sendTouches:t phase:3]; }
 
 - (BOOL)canBecomeFirstResponder { return self.app != NULL; }
+
+// The keyboard's hide key (or a hardware keyboard) took the keyboard away: tell the app, so it
+// doesn't ask for it again on the next frame.
+- (BOOL)resignFirstResponder {
+    BOOL r = [super resignFirstResponder];
+    if (r && self.app && mcc_app_wants_keyboard(self.app)) mcc_app_keyboard_hidden(self.app);
+    return r;
+}
 - (BOOL)hasText { return YES; }
 - (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
 - (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
@@ -200,6 +269,7 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
 @property(nonatomic, strong) GameView *gameView;
 @property(nonatomic, strong) KeyCatcher *keyCatcher;
 @property(nonatomic, strong) CADisplayLink *displayLink;
+(nonatomic, strong) UIImpactFeedbackGenerator *lightHaptic, *mediumHaptic;
 @property(nonatomic, strong) UIScrollView *launcher;
 @property(nonatomic, strong) UILabel *jarLabel;
 @property(nonatomic, strong) UILabel *errorLabel;
@@ -359,8 +429,12 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
         self.errorLabel.text = [NSString stringWithUTF8String:err] ?: @"Could not start.";
         return;
     }
+    // Pojav lays its controls out in points.
+    mcc_app_set_ui_scale(app, (float)[self.gameView pixelScale]);
     self.gameView.app = app;
     self.keyCatcher.app = app;
+    self.lightHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    self.mediumHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
     self.launcher.hidden = YES;
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
@@ -371,6 +445,9 @@ static int GameKeyFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
     McApp *app = self.gameView.app;
     if (!app) return;
     mcc_app_frame(app);
+    uint8_t haptics = mcc_app_take_haptics(app);
+    if (haptics & 1) [self.lightHaptic impactOccurred];
+    if (haptics & 2) [self.mediumHaptic impactOccurred];
     // Text fields take the keyboard (GameView adopts UIKeyInput); otherwise the key catcher
     // gets hardware key presses for movement without showing the on-screen keyboard.
     BOOL wants = mcc_app_wants_keyboard(app);
