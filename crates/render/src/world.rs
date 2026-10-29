@@ -188,6 +188,8 @@ pub struct SectionUpload<'a> {
 struct GpuSection {
     faces: [Option<(u32, u32)>; 2],
     quads: [Option<(u32, u32)>; 3],
+    /// The translucent quads as uploaded, kept for re-sorting as the camera moves.
+    translucent: Vec<u8>,
 }
 
 /// First-fit allocator over `0..cap` units.
@@ -362,6 +364,10 @@ pub(crate) struct WorldRenderer {
     offset_stride: u64,
     offset_slots: u64,
     sections: HashMap<(i32, i32, i32), GpuSection>,
+    /// Camera position of the last translucency re-sort (`LevelRenderer.xTransparentOld`),
+    /// and the latest camera position, which new sections are sorted for.
+    sorted_at: Option<[f64; 3]>,
+    camera: Option<[f64; 3]>,
     /// Meshed chunk columns and their sections' visibility, for occlusion culling.
     columns: HashMap<(i32, i32), crate::occlusion::Column>,
     /// The last occlusion walk, and the camera section and distance it was made for; like
@@ -887,7 +893,9 @@ impl WorldRenderer {
                 &quad_layout,
                 "fs_translucent",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
-                false,
+                // RenderType.translucent writes depth (clouds and rain behind glass and water
+                // are hidden, as in vanilla's non-Fabulous modes).
+                true,
                 back,
             ),
         ];
@@ -1092,6 +1100,8 @@ impl WorldRenderer {
             offset_stride,
             offset_slots,
             sections: HashMap::new(),
+            sorted_at: None,
+            camera: None,
             columns: HashMap::new(),
             reachable: Vec::new(),
             reachable_for: None,
@@ -1270,8 +1280,18 @@ impl WorldRenderer {
         for (slot, bytes) in g.faces.iter_mut().zip(s.faces) {
             *slot = self.face_arena.put(device, queue, bytes);
         }
-        for (slot, bytes) in g.quads.iter_mut().zip(s.quads) {
-            *slot = self.quad_arena.put(device, queue, bytes);
+        for (layer, (slot, bytes)) in g.quads.iter_mut().zip(s.quads).enumerate() {
+            if layer == 2 && !bytes.is_empty() {
+                // Sorted for the current camera when built, like vanilla's compile task.
+                let mut t = bytes.to_vec();
+                if let Some(cam) = self.camera {
+                    sort_translucent(&mut t, section_local(cam, s.key));
+                }
+                *slot = self.quad_arena.put(device, queue, &t);
+                g.translucent = t;
+            } else {
+                *slot = self.quad_arena.put(device, queue, bytes);
+            }
         }
         let max_quads = g.quads.iter().flatten().map(|r| r.1).max().unwrap_or(0);
         if max_quads > self.index_quads {
@@ -1306,6 +1326,56 @@ impl WorldRenderer {
         }
     }
 
+    /// `LevelRenderer.renderSectionLayer`'s translucency re-sort: once the camera has moved
+    /// more than a block, the 15 nearest visible sections with translucent faces are sorted
+    /// again (only those sharing an axis with the camera's section unless it changed section).
+    fn resort_translucent(
+        &mut self,
+        queue: &wgpu::Queue,
+        camera: [f64; 3],
+        visible: &[((i32, i32, i32), [f32; 3], f32)],
+    ) {
+        let sec = |p: [f64; 3]| {
+            (
+                (p[0].floor() as i32) >> 4,
+                (p[1].floor() as i32) >> 4,
+                (p[2].floor() as i32) >> 4,
+            )
+        };
+        if let Some(old) = self.sorted_at {
+            let d: f64 = (0..3).map(|i| (camera[i] - old[i]).powi(2)).sum();
+            if d <= 1.0 {
+                return;
+            }
+        }
+        let cs = sec(camera);
+        let changed = self.sorted_at.map_or(true, |o| sec(o) != cs);
+        self.sorted_at = Some(camera);
+        let mut sorted = 0;
+        // Nearest first.
+        for (k, _, _) in visible.iter().rev() {
+            if sorted >= 15 {
+                break;
+            }
+            if !(changed || k.0 == cs.0 || k.1 == cs.1 || k.2 == cs.2) {
+                continue;
+            }
+            let Some(g) = self.sections.get_mut(k) else {
+                continue;
+            };
+            let Some((start, _)) = g.quads[2] else {
+                continue;
+            };
+            sort_translucent(&mut g.translucent, section_local(camera, *k));
+            queue.write_buffer(
+                &self.quad_arena.buf,
+                start as u64 * QUAD_BYTES,
+                &g.translucent,
+            );
+            sorted += 1;
+        }
+    }
+
     pub fn remove_section(&mut self, key: (i32, i32, i32)) {
         if let Some(g) = self.sections.remove(&key) {
             self.free(g);
@@ -1314,6 +1384,7 @@ impl WorldRenderer {
 
     pub fn clear(&mut self) {
         self.sections.clear();
+        self.sorted_at = None;
         self.columns.clear();
         self.reachable_for = None;
         self.face_arena.list.clear();
@@ -1402,6 +1473,8 @@ impl WorldRenderer {
             .collect();
         // Back to front (translucent needs it; opaque layers draw in reverse).
         visible.sort_by(|a, b| b.2.total_cmp(&a.2));
+        self.camera = Some(f.camera);
+        self.resort_translucent(queue, f.camera, &visible);
         if visible.len() as u64 > self.offset_slots {
             self.offset_slots = (visible.len() as u64).next_power_of_two();
             self.offsets = Self::offsets_buffer(device, self.offset_stride * self.offset_slots);
@@ -1599,6 +1672,40 @@ impl WorldRenderer {
     }
 }
 
+/// The camera in a section's local block coordinates.
+fn section_local(camera: [f64; 3], key: (i32, i32, i32)) -> [f32; 3] {
+    [
+        (camera[0] - key.0 as f64 * 16.0) as f32,
+        (camera[1] - key.1 as f64 * 16.0) as f32,
+        (camera[2] - key.2 as f64 * 16.0) as f32,
+    ]
+}
+
+/// `VertexSorting.byDistance`: quads (four 16-byte `QuadVertex`es each, positions stored as
+/// `(p + 8) * 256`) ordered farthest first from `cam`, by their centres; ties keep their order.
+fn sort_translucent(bytes: &mut [u8], cam: [f32; 3]) {
+    let n = bytes.len() / QUAD_BYTES as usize;
+    let mut keys: Vec<(f32, usize)> = (0..n)
+        .map(|q| {
+            let mut c = [0.0f32; 3];
+            for v in 0..4 {
+                let at = q * 64 + v * 16;
+                for (a, c) in c.iter_mut().enumerate() {
+                    let raw = u16::from_ne_bytes([bytes[at + a * 2], bytes[at + a * 2 + 1]]);
+                    *c += raw as f32 / 256.0 - 8.0;
+                }
+            }
+            let d: f32 = (0..3).map(|a| (c[a] / 4.0 - cam[a]).powi(2)).sum();
+            (d, q)
+        })
+        .collect();
+    keys.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let src = bytes.to_vec();
+    for (j, &(_, q)) in keys.iter().enumerate() {
+        bytes[j * 64..(j + 1) * 64].copy_from_slice(&src[q * 64..(q + 1) * 64]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_region(
     queue: &wgpu::Queue,
@@ -1712,6 +1819,26 @@ fn upload_entities(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translucent_quads_sort_far_to_near() {
+        // Three one-vertex-repeated quads at x = 1, 9 and 5 (section-local); camera at x = 0.
+        let quad = |x: f32| {
+            let raw = ((x + 8.0) * 256.0) as u16;
+            let mut q = Vec::new();
+            for _ in 0..4 {
+                q.extend(raw.to_ne_bytes());
+                q.extend(((8.0 * 256.0) as u16).to_ne_bytes());
+                q.extend(((8.0 * 256.0) as u16).to_ne_bytes());
+                q.extend([x as u8; 10]);
+            }
+            q
+        };
+        let mut b = [quad(1.0), quad(9.0), quad(5.0)].concat();
+        sort_translucent(&mut b, [0.0, 0.0, 0.0]);
+        let order: Vec<u8> = (0..3).map(|q| b[q * 64 + 6]).collect();
+        assert_eq!(order, [9, 5, 1]);
+    }
 
     #[test]
     fn frustum_culls_behind_camera() {
