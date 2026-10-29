@@ -817,6 +817,7 @@ impl App {
                         g.env.game_time,
                         k as f32,
                         &frame.view_proj,
+                        Some(&self.gfx.font),
                         &mut add,
                     );
                     // GameRenderer.renderItemInHand: not in spectator mode.
@@ -857,9 +858,19 @@ impl App {
                 let id = match self.entity_textures.get(&path) {
                     Some(id) => *id,
                     None => {
-                        let id = self.assets.texture(&path).and_then(|img| {
-                            renderer.upload_entity_texture(img.width, img.height, &img.rgba)
-                        });
+                        // Sign text uses the GUI font's glyph pages.
+                        let font_page = path
+                            .strip_prefix("#font/")
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .and_then(|n| self.gfx.font.pages.get(n));
+                        let id = match font_page {
+                            Some(img) => {
+                                renderer.upload_entity_texture(img.width, img.height, &img.rgba)
+                            }
+                            None => self.assets.texture(&path).and_then(|img| {
+                                renderer.upload_entity_texture(img.width, img.height, &img.rgba)
+                            }),
+                        };
                         self.entity_textures.insert(path, id);
                         id
                     }

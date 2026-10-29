@@ -4,6 +4,7 @@
 //! distance) and inside the frustum.
 
 use crate::entities::{aabb_visible, frustum_planes, lightmap_color};
+use mc_assets::font::Font;
 use mc_mesh::block_entity::{self, BlockEntityView, Book};
 use mc_mesh::entity::EntityVertex;
 use mc_protocol::packets::play::BlockAction;
@@ -224,6 +225,7 @@ impl BlockEntities {
         game_time: i64,
         partial: f32,
         view_proj: &[[f32; 4]; 4],
+        font: Option<&Font>,
         out: &mut dyn FnMut(&str, bool, &[EntityVertex]),
     ) {
         let planes = frustum_planes(view_proj);
@@ -302,6 +304,9 @@ impl BlockEntities {
                         game_time,
                         partial,
                         light: lightmap_color(lightmap, sky, block),
+                        full_light: lightmap_color(lightmap, 15, 15),
+                        camera_dist_sq: d[0] * d[0] + d[1] * d[1] + d[2] * d[2],
+                        font,
                     };
                     block_entity::emit(&view, out);
                 }

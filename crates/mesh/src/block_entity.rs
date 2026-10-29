@@ -6,6 +6,7 @@
 use crate::entity::{
     emit_part, layer, mul, rot_x, rot_y, rot_z, scale, translate, EntityVertex, Part, PartPose, M4,
 };
+use mc_assets::font::Font;
 use mc_protocol::nbt::Nbt;
 use mc_world::BlockState;
 use std::f32::consts::PI;
@@ -29,6 +30,12 @@ pub struct BlockEntityView<'a> {
     pub partial: f32,
     /// Lightmap colour at the block (0..1 per channel).
     pub light: [f32; 3],
+    /// The lightmap colour at full block and sky light (glowing sign text).
+    pub full_light: [f32; 3],
+    /// Squared distance from the camera to the block's centre (glowing text outlines).
+    pub camera_dist_sq: f32,
+    /// The bitmap font, for sign text; glyph textures are named `#font/<page>`.
+    pub font: Option<&'a Font>,
 }
 
 /// `EnchantmentTableBlockEntity`'s animation, interpolated for the frame.
@@ -353,6 +360,7 @@ fn sign(cx: &mut Ctx, name: &str, facing: &str, base: &M4) {
         let mut m = mul(base, &translate(0.5, 0.9375, 0.5));
         m = mul(&m, &rot_y((-y).to_radians()));
         m = mul(&m, &translate(0.0, -0.3125, 0.0));
+        sign_text(cx, &m, true);
         m = mul(&m, &scale(1.0, -1.0, -1.0));
         // HangingSignModel.evaluateVisibleParts.
         let attached = !wall && cx.be.state.get("attached") == Some("true");
@@ -377,6 +385,7 @@ fn sign(cx: &mut Ctx, name: &str, facing: &str, base: &M4) {
         if wall {
             m = mul(&m, &translate(0.0, -0.3125, -0.4375));
         }
+        sign_text(cx, &m, false);
         m = mul(&m, &scale(s, -s, -s));
         cx.layer_with(
             &format!("minecraft:sign/{wood}#main"),
@@ -387,6 +396,153 @@ fn sign(cx: &mut Ctx, name: &str, facing: &str, base: &M4) {
                 ..Default::default()
             },
         );
+    }
+}
+
+/// `DyeColor.getTextColor`, by dye id.
+const DYE_TEXT: [u32; 16] = [
+    0xFFFFFF, 0xFF681F, 0xFF00FF, 0x9AC0CD, 0xFFFF00, 0xBFFF00, 0xFF69B4, 0x808080, 0xD3D3D3,
+    0x00FFFF, 0xA020F0, 0x0000FF, 0x8B4513, 0x00FF00, 0xFF0000, 0x000000,
+];
+
+/// `SignRenderer.renderSignText` for both sides: four lines of the stored text components,
+/// each cut to the line width, centred, in the dye's darkened colour (or the full colour,
+/// lit fully and outlined when close, for glowing text). `m` is the sign's `translateSign`
+/// pose.
+fn sign_text(cx: &mut Ctx, m: &M4, hanging: bool) {
+    let Some(font) = cx.be.font else { return };
+    let Some(data) = cx.be.data else { return };
+    // SignBlockEntity / HangingSignBlockEntity metrics and the renderers' text placement.
+    let (line_height, max_width, text_scale, offset) = if hanging {
+        (9.0, 60.0, 0.9, [0.0, -0.32, 0.073])
+    } else {
+        (10.0, 90.0, 0.6666667, [0.0, 0.33333334, 0.046666667])
+    };
+    for (key, front) in [("front_text", true), ("back_text", false)] {
+        let Some(text) = data.get(key) else { continue };
+        let lines: Vec<String> = text
+            .get("messages")
+            .and_then(Nbt::as_list)
+            .map(|l| {
+                l.iter()
+                    .map(|m| {
+                        let plain = m
+                            .as_str()
+                            .map(mc_protocol::text::json_str_to_plain)
+                            .unwrap_or_default();
+                        // The first line of Font.split at the maximum width.
+                        font.wrap(&plain, max_width)
+                            .into_iter()
+                            .next()
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            continue;
+        }
+        let dye_id = text
+            .get("color")
+            .and_then(Nbt::as_str)
+            .and_then(dye)
+            .unwrap_or(15);
+        let glowing = text
+            .get("has_glowing_text")
+            .and_then(Nbt::as_i64)
+            .unwrap_or(0)
+            != 0;
+        let color = DYE_TEXT[dye_id];
+        // getDarkColor: 0.4 of the text colour; glowing black text gets a cream outline.
+        let dark = if color == 0 && glowing {
+            0xF0EBCC
+        } else {
+            let c = |s: u32| (((color >> s) & 0xFF) as f64 * 0.4) as u32;
+            c(16) << 16 | c(8) << 8 | c(0)
+        };
+        let (main, light, outline) = if glowing {
+            // isOutlineVisible: black text always, others within 16 blocks.
+            let outline = color == 0 || cx.be.camera_dist_sq < 16.0 * 16.0;
+            (color, cx.be.full_light, outline.then_some(dark))
+        } else {
+            (dark, cx.be.light, None)
+        };
+        // translateSignText.
+        let mut t = *m;
+        if !front {
+            t = mul(&t, &rot_y(PI));
+        }
+        let f = 0.015625 * text_scale;
+        t = mul(&t, &translate(offset[0], offset[1], offset[2]));
+        t = mul(&t, &scale(f, -f, f));
+        let top = -(4.0 * line_height / 2.0);
+        for (i, line) in lines.iter().enumerate() {
+            let x = -font.width(line) / 2.0;
+            let y = i as f32 * line_height + top;
+            if let Some(o) = outline {
+                for (dx, dy) in [
+                    (-1.0, -1.0),
+                    (-1.0, 0.0),
+                    (-1.0, 1.0),
+                    (0.0, -1.0),
+                    (0.0, 1.0),
+                    (1.0, -1.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                ] {
+                    glyphs(cx, font, line, &t, x + dx, y + dy, o, light);
+                }
+            }
+            glyphs(cx, font, line, &t, x, y, main, light);
+        }
+    }
+}
+
+/// `Font.drawInBatch` without shadow: one quad per glyph in text pixels under `m`, coloured
+/// by the lightmap only (text has no directional shading).
+#[allow(clippy::too_many_arguments)]
+fn glyphs(cx: &mut Ctx, font: &Font, s: &str, m: &M4, x: f32, y: f32, rgb: u32, light: [f32; 3]) {
+    let c: [u8; 3] = std::array::from_fn(|i| {
+        let v = ((rgb >> (16 - 8 * i)) & 0xFF) as f32 / 255.0;
+        (v * light[i] * 255.0).round().clamp(0.0, 255.0) as u8
+    });
+    let mut pen = x;
+    let mut by_page: Vec<(usize, Vec<EntityVertex>)> = Vec::new();
+    for ch in s.chars() {
+        let adv = font.advance(ch);
+        if ch != ' ' {
+            if let Some(g) = font.glyph(ch) {
+                let page = &font.pages[g.page];
+                let (pw, ph) = (page.width as f32, page.height as f32);
+                let (gx, gy) = (pen, y + g.y_offset);
+                let (gw, gh) = (g.cell_w as f32 * g.scale, g.cell_h as f32 * g.scale);
+                let (u0, v0) = (g.u as f32 / pw, g.v as f32 / ph);
+                let (u1, v1) = ((g.u + g.cell_w) as f32 / pw, (g.v + g.cell_h) as f32 / ph);
+                let corner = |px: f32, py: f32, u: f32, v: f32| EntityVertex {
+                    pos: crate::entity::apply(m, [px, py, 0.0], 1.0),
+                    uv: [u, v],
+                    color: [c[0], c[1], c[2], 255],
+                };
+                let q = [
+                    corner(gx, gy, u0, v0),
+                    corner(gx, gy + gh, u0, v1),
+                    corner(gx + gw, gy + gh, u1, v1),
+                    corner(gx + gw, gy, u1, v0),
+                ];
+                let list = match by_page.iter_mut().position(|p| p.0 == g.page) {
+                    Some(i) => &mut by_page[i].1,
+                    None => {
+                        by_page.push((g.page, Vec::new()));
+                        &mut by_page.last_mut().unwrap().1
+                    }
+                };
+                list.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+            }
+        }
+        pen += adv;
+    }
+    for (page, verts) in by_page {
+        (cx.out)(&format!("#font/{page}"), true, &verts);
     }
 }
 
@@ -706,6 +862,9 @@ mod tests {
                 game_time: 0,
                 partial: 0.0,
                 light: [1.0; 3],
+                full_light: [1.0; 3],
+                camera_dist_sq: 0.0,
+                font: None,
             },
             &mut |t, tr, v| out.push((t.to_owned(), tr, v.to_vec())),
         );
