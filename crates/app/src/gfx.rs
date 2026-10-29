@@ -52,6 +52,8 @@ const SPRITES: &[(&str, Option<(f32, f32)>)] = &[
     ("gui/sprites/server_list/join", None),
     ("gui/sprites/server_list/join_highlighted", None),
     ("gui/sprites/hud/crosshair", None),
+    ("misc/underwater", None),
+    ("misc/vignette", None),
     ("gui/sprites/hud/hotbar", None),
     ("gui/sprites/hud/hotbar_selection", None),
     ("gui/sprites/hud/experience_bar_background", None),

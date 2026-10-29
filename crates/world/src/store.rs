@@ -434,6 +434,34 @@ mod tests {
         assert!(w.block(81, 200, -31).is_air());
     }
 
+    /// The heightmap worked out from the blocks matches the one the vanilla server sent, and
+    /// follows block changes.
+    #[test]
+    fn motion_blocking_heightmap_matches_server() {
+        let mut w = World::new(WorldShape::OVERWORLD, 8);
+        w.load_chunk(&real_chunk()).unwrap();
+        let c = w.chunk(5, -2).unwrap();
+        let Some(mc_protocol::nbt::Nbt::LongArray(packed)) = c
+            .heightmaps
+            .as_ref()
+            .and_then(|h| h.get("MOTION_BLOCKING"))
+            .cloned()
+        else {
+            panic!("no MOTION_BLOCKING heightmap")
+        };
+        // 9 bits per column (heights 0..=384), 7 per long, no value split across longs.
+        for i in 0..256 {
+            let v = (packed[i / 7] >> ((i % 7) * 9)) & 511;
+            assert_eq!(c.motion_blocking[i], v as i32 - 64, "column {i}");
+        }
+        let (x, z) = (5 * 16 + 3, -2 * 16 + 4);
+        let top = c.motion_blocking[4 * 16 + 3];
+        w.set_block(x, top + 5, z, BlockState::from_name("stone", &[]).unwrap());
+        assert_eq!(w.chunk(5, -2).unwrap().motion_blocking[4 * 16 + 3], top + 6);
+        w.set_block(x, top + 5, z, BlockState::AIR);
+        assert_eq!(w.chunk(5, -2).unwrap().motion_blocking[4 * 16 + 3], top);
+    }
+
     #[test]
     fn set_block_keeps_counts() {
         let mut w = World::new(WorldShape::OVERWORLD, 8);

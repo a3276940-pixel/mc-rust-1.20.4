@@ -823,6 +823,9 @@ impl App {
     fn draw_game(&self, d: &mut DrawList) {
         let g = &self.gfx;
         let (w, h) = (self.gui_w, self.gui_h);
+        if let Some(game) = &self.game {
+            self.draw_screen_effects(d, game);
+        }
         if let Some(c) = g.sprite("gui/sprites/hud/crosshair") {
             g.blit_sprite(
                 d,
@@ -846,6 +849,40 @@ impl App {
         if matches!(self.screen, Screen::Pause) {
             g.gradient(d, 0.0, 0.0, w, h, 0xC0101010, 0xD0101010);
             g.text_centered(d, &self.tr("menu.game"), (w / 2.0).floor(), 40.0, 0xFFFFFF);
+        }
+    }
+
+    /// What vanilla lays over the world before the HUD: the water overlay
+    /// (`ScreenEffectRenderer.renderWater`) and the fancy-graphics vignette
+    /// (`Gui.renderVignette`, without the world-border tint).
+    fn draw_screen_effects(&self, d: &mut DrawList, game: &crate::Game) {
+        let (w, h) = (self.gui_w, self.gui_h);
+        let screen = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+        if let (Some(p), Some(s)) = (&game.player, self.gfx.sprite("misc/underwater")) {
+            if p.is_eye_in_water() && game.game_mode != 3 {
+                let dim = game.dimension_render();
+                let darken = crate::env::sky_darken_levels(
+                    game.env.time_of_day(&dim),
+                    game.env.rain_level(1.0),
+                    game.env.thunder_level(1.0),
+                );
+                let eye = [p.pos[0], p.pos[1] + p.eye_height() as f64, p.pos[2]];
+                let f =
+                    (crate::env::local_brightness(&game.world, &dim, eye, darken) * 255.0) as u8;
+                // The texture slides with the view: 4x4 repeats, offset by yaw and pitch / 64.
+                let (m, n) = (-p.yaw / 64.0, p.pitch / 64.0);
+                let uvs = [[4.0 + m, n], [m, n], [m, 4.0 + n], [4.0 + m, 4.0 + n]];
+                d.quad(s.tex, screen, uvs, [f, f, f, 26]);
+            }
+        }
+        if let Some(s) = self.gfx.sprite("misc/vignette") {
+            let v = (game.env.vignette.clamp(0.0, 1.0) * 255.0) as u8;
+            d.quad_multiply(
+                s.tex,
+                screen,
+                [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                [v, v, v, 255],
+            );
         }
     }
 

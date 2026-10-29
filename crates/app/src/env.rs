@@ -22,6 +22,12 @@ pub struct Env {
     pub flicker: f32,
     /// Client ticks since joining (`LevelRenderer.ticks`, which moves the clouds).
     pub ticks: u64,
+    /// `Gui.vignetteBrightness`: eases towards how dark it is at the eyes.
+    pub vignette: f32,
+    /// `LocalPlayer.waterVisionTime`: how long the eyes have been under water (0..=600).
+    pub water_vision_time: i32,
+    /// FogRenderer's water fog fade: (target colour, previous colour, when it changed).
+    water_fog: std::cell::Cell<Option<(u32, u32, std::time::Instant)>>,
     random: u64,
 }
 
@@ -37,6 +43,9 @@ impl Default for Env {
             old_thunder: 0.0,
             flicker: 0.0,
             ticks: 0,
+            water_vision_time: 0,
+            vignette: 0.0,
+            water_fog: std::cell::Cell::new(None),
             random: 0x2545F4914F6CDD1D,
         }
     }
@@ -165,6 +174,30 @@ pub fn cloud_color(tod: f32, rain: f32, thunder: f32) -> [f32; 3] {
         c = c.map(|v| v * n + m * (1.0 - n));
     }
     c
+}
+
+/// `Level.updateSkyBrightness`: how many light levels daylight has lost (0 at noon, 11 at
+/// night).
+pub fn sky_darken_levels(tod: f32, rain: f32, thunder: f32) -> i32 {
+    let d = 1.0 - (rain * 5.0) as f64 / 16.0;
+    let e = 1.0 - (thunder * 5.0) as f64 / 16.0;
+    let f = 0.5 + 2.0 * (mth::cos(tod * TAU) as f64).clamp(-0.25, 0.25);
+    ((1.0 - f * d * e) * 11.0) as i32
+}
+
+/// `LightTexture.getBrightness(dim, level.getMaxLocalRawBrightness(pos))`: how bright the
+/// block at `pos` is to the eye, for screen effects.
+pub fn local_brightness(world: &World, dim: &DimensionRender, pos: [f64; 3], darken: i32) -> f32 {
+    let (x, y, z) = (
+        pos[0].floor() as i32,
+        pos[1].floor() as i32,
+        pos[2].floor() as i32,
+    );
+    let raw = world.chunk(x >> 4, z >> 4).map_or(15, |c| {
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        (c.sky_light(lx, y, lz) as i32 - darken).max(c.block_light(lx, y, lz) as i32)
+    });
+    brightness(dim.ambient_light, raw.clamp(0, 15) as u32)
 }
 
 /// `LightTexture.getBrightness`.
@@ -333,8 +366,8 @@ pub struct FogInput {
     pub flat: bool,
 }
 
-/// `FogRenderer.setupColor` outside fluids: the fog and clear colour.
-pub fn fog_color(
+/// `FogRenderer.setupColor` outside fluids, before the void and night vision.
+fn air_fog_color(
     world: &World,
     registry: &RegistryInfo,
     dim: &DimensionRender,
@@ -397,15 +430,194 @@ pub fn fog_color(
         let h = 1.0 - thunder * 0.5;
         fog = fog.map(|c| c * h);
     }
-    // The void: fog darkens towards black over the 32 blocks above the bottom of the world.
-    let scale = if f.flat { 1.0 } else { 0.03125 };
-    let mut d = (f.camera[1] as f32 - f.min_y as f32) * scale;
-    if d < 1.0 {
-        d = d.max(0.0);
-        d *= d;
-        fog = fog.map(|c| c * d);
-    }
     fog
+}
+
+/// What the camera is inside (`Camera.getFluidInCamera`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FogType {
+    None,
+    Water,
+    Lava,
+    PowderSnow,
+}
+
+/// `Camera.getFluidInCamera`, from the eye position: water counts below its surface (a full
+/// block under more water), lava likewise, powder snow anywhere in its block.
+pub fn camera_fluid(world: &World, eye: [f64; 3]) -> FogType {
+    let (x, y, z) = (
+        eye[0].floor() as i32,
+        eye[1].floor() as i32,
+        eye[2].floor() as i32,
+    );
+    let state = world.block(x, y, z);
+    if let Some(f) = state.fluid() {
+        let above = world
+            .block(x, y + 1, z)
+            .fluid()
+            .is_some_and(|a| a.kind == f.kind);
+        let height = if above { 1.0 } else { f.own_height() as f64 };
+        if eye[1] < y as f64 + height {
+            return match f.kind {
+                mc_world::physics::FluidKind::Water => FogType::Water,
+                mc_world::physics::FluidKind::Lava => FogType::Lava,
+            };
+        }
+    }
+    if state.name() == "powder_snow" {
+        return FogType::PowderSnow;
+    }
+    FogType::None
+}
+
+/// Fog for one frame: colour (also the clear colour), terrain distances and shape, and the
+/// distances the sky uses.
+#[derive(Clone, Copy, Debug)]
+pub struct Fog {
+    pub color: [f32; 3],
+    pub start: f32,
+    pub end: f32,
+    /// Cylindrical distance (vanilla's terrain fog) rather than spherical.
+    pub cylinder: bool,
+    pub sky_start: f32,
+    pub sky_end: f32,
+}
+
+/// `LocalPlayer.getWaterVision`: eyes adjusting to being under water.
+pub fn water_vision(time: i32, eye_in_water: bool) -> f32 {
+    if !eye_in_water {
+        return 0.0;
+    }
+    if time as f32 >= 600.0 {
+        return 1.0;
+    }
+    let h = (time as f32 / 100.0).clamp(0.0, 1.0);
+    let i = if (time as f32) < 100.0 {
+        0.0
+    } else {
+        ((time as f32 - 100.0) / 500.0).clamp(0.0, 1.0)
+    };
+    h * 0.6 + i * 0.39999998
+}
+
+/// `FogRenderer.setupColor` and `setupFog` for the camera's surroundings.
+#[allow(clippy::too_many_arguments)]
+pub fn fog(
+    world: &World,
+    registry: &RegistryInfo,
+    dim: &DimensionRender,
+    env: &Env,
+    partial: f32,
+    f: &FogInput,
+    fluid: FogType,
+    spectator: bool,
+) -> Fog {
+    let rd = f.render_distance as f32 * 16.0;
+    let biome = || {
+        let p = f.camera.map(|c| c.floor() as i32);
+        let id = world.noise_biome(p[0] >> 2, p[1] >> 2, p[2] >> 2);
+        (
+            registry
+                .biome_climate
+                .get(id as usize)
+                .copied()
+                .unwrap_or_default(),
+            registry
+                .biomes
+                .get(id as usize)
+                .cloned()
+                .unwrap_or_default(),
+        )
+    };
+    let wv = water_vision(env.water_vision_time, fluid == FogType::Water);
+    let mut color = match fluid {
+        FogType::Water => {
+            // Fades from the previous biome's water fog colour over five seconds.
+            let target = biome().0.water_fog_color;
+            let now = std::time::Instant::now();
+            let (t, prev, since) = env.water_fog.get().unwrap_or((target, target, now));
+            env.water_fog.set(Some((t, prev, since)));
+            let k = (now.duration_since(since).as_millis() as f32 / 5000.0).clamp(0.0, 1.0);
+            let ch = |c: u32, s: u32| (c >> s & 255) as f32;
+            let rgb = [
+                ch(prev, 16) + (ch(t, 16) - ch(prev, 16)) * k,
+                ch(prev, 8) + (ch(t, 8) - ch(prev, 8)) * k,
+                ch(prev, 0) + (ch(t, 0) - ch(prev, 0)) * k,
+            ];
+            if t != target {
+                let floor = |v: f32| v.floor() as u32 & 255;
+                env.water_fog.set(Some((
+                    target,
+                    floor(rgb[0]) << 16 | floor(rgb[1]) << 8 | floor(rgb[2]),
+                    now,
+                )));
+            }
+            rgb.map(|c| c / 255.0)
+        }
+        FogType::Lava => [0.6, 0.1, 0.0],
+        FogType::PowderSnow => [0.623, 0.734, 0.785],
+        FogType::None => {
+            env.water_fog.set(None);
+            air_fog_color(world, registry, dim, env, partial, f)
+        }
+    };
+    if !matches!(fluid, FogType::Lava | FogType::PowderSnow) {
+        // The void: fog darkens towards black over the 32 blocks above the bottom.
+        let scale = if f.flat { 1.0 } else { 0.03125 };
+        let mut d = (f.camera[1] as f32 - f.min_y as f32) * scale;
+        if d < 1.0 {
+            d = d.max(0.0);
+            d *= d;
+            color = color.map(|c| c * d);
+        }
+    }
+    if fluid == FogType::Water {
+        // Eyes adjusting under water brighten the fog towards full colour.
+        let t = (1.0 / color[0]).min((1.0 / color[1]).min(1.0 / color[2]));
+        color = color.map(|c| c * (1.0 - wv) + c * t * wv);
+    }
+    // setupFog.
+    let (start, end, cylinder) = match fluid {
+        FogType::Lava if spectator => (-8.0, rd * 0.5, false),
+        FogType::Lava => (0.25, 1.0, false),
+        FogType::PowderSnow if spectator => (-8.0, rd * 0.5, false),
+        FogType::PowderSnow => (0.0, 2.0, false),
+        FogType::Water => {
+            let mut end = 96.0 * wv.max(0.25);
+            if matches!(
+                biome().1.as_str(),
+                "minecraft:swamp" | "minecraft:mangrove_swamp"
+            ) {
+                end *= 0.85;
+            }
+            if end > rd {
+                (-8.0, rd, true)
+            } else {
+                (-8.0, end, false)
+            }
+        }
+        FogType::None => {
+            if dim.effects == "minecraft:the_nether" {
+                // isFoggyAt: the Nether's thick fog.
+                (rd * 0.05, rd.min(192.0) * 0.5, false)
+            } else {
+                (rd - (rd / 10.0).clamp(4.0, 64.0), rd, true)
+            }
+        }
+    };
+    let (sky_start, sky_end) = if fluid == FogType::None && dim.effects != "minecraft:the_nether" {
+        (0.0, rd)
+    } else {
+        (start, end)
+    };
+    Fog {
+        color,
+        start,
+        end,
+        cylinder,
+        sky_start,
+        sky_end,
+    }
 }
 
 #[cfg(test)]

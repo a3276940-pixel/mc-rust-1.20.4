@@ -344,26 +344,28 @@ pub fn outline_boxes(world: &World, pos: [i32; 3], eye: [f64; 3]) -> Vec<[f32; 6
         .collect()
 }
 
-/// Vanilla fog: ends at the render distance, starts up to 64 blocks before it.
+/// The camera and fog for a frame.
 pub fn world_frame(
     eye: [f64; 3],
     yaw: f32,
     pitch: f32,
     aspect: f32,
     render_distance: i32,
-    fog: [f32; 3],
+    fog: &crate::env::Fog,
 ) -> WorldFrame {
     let end = render_distance as f32 * 16.0;
-    let start = end - (end / 10.0).clamp(4.0, 64.0);
     WorldFrame {
         // GameRenderer.getDepthFar: four times the render distance (the sky disc is 512 out).
         view_proj: view_proj(yaw, pitch, aspect, 70.0, end * 4.0),
         camera: eye,
-        fog_color: fog,
-        fog_start: start,
-        fog_end: end,
+        fog_color: fog.color,
+        fog_start: fog.start,
+        fog_end: fog.end,
+        fog_cylinder: fog.cylinder,
+        sky_fog: [fog.sky_start, fog.sky_end],
         render_distance,
         lightmap: None,
+        weather: [Vec::new(), Vec::new()],
         sky: None,
         clouds: None,
         outline: Vec::new(),

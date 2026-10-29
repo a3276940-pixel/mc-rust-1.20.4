@@ -32,7 +32,7 @@ struct U {
     sky_color: vec4<f32>,
     fog_color: vec4<f32>,
     sunrise: vec4<f32>,
-    // fog end, star brightness, 1 - rain, unused
+    // fog end, star brightness, 1 - rain, fog start
     params: vec4<f32>,
     // moon phase UVs: u0, v0, u1, v1
     moon: vec4<f32>,
@@ -53,12 +53,13 @@ fn clip(p: vec3<f32>) -> vec4<f32> {
     return u.view_proj * vec4<f32>(p, 1.0);
 }
 
-// linear_fog with FogShape.CYLINDER, fog from 0 to the render distance (FogMode.FOG_SKY).
+// linear_fog, cylindrical, with FogMode.FOG_SKY distances (0 to the render distance in air,
+// the fluid's fog when the camera is in one).
 fn sky_fog(c: vec3<f32>, dist: f32) -> vec3<f32> {
-    if (dist <= 0.0) {
+    if (dist <= u.params.w) {
         return c;
     }
-    let f = select(1.0, smoothstep(0.0, u.params.x, dist), dist < u.params.x);
+    let f = select(1.0, smoothstep(u.params.w, u.params.x, dist), dist < u.params.x);
     return mix(c, u.fog_color.rgb, f);
 }
 
@@ -466,7 +467,7 @@ impl SkyRenderer {
         queue: &wgpu::Queue,
         view_proj: &M4,
         fog_color: [f32; 3],
-        fog_end: f32,
+        fog: [f32; 2],
         sky: Option<&SkyFrame>,
     ) {
         self.frame = sky.cloned();
@@ -487,7 +488,7 @@ impl SkyRenderer {
         u.extend([fog_color[0], fog_color[1], fog_color[2], 1.0]);
         u.extend(s.sunrise.unwrap_or([0.0; 4]));
         let clear = 1.0 - s.rain;
-        u.extend([fog_end, s.star_brightness * clear, clear, 0.0]);
+        u.extend([fog[1], s.star_brightness * clear, clear, fog[0]]);
         u.extend([col / 4.0, row / 2.0, (col + 1.0) / 4.0, (row + 1.0) / 2.0]);
         queue.write_buffer(&self.uniform, 0, &f32s_to_bytes(&u));
     }

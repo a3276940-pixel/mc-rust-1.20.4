@@ -9,6 +9,7 @@ mod interact;
 mod screens;
 pub mod servers;
 mod view;
+mod weather;
 pub mod widgets;
 
 use gfx::{Gfx, Sprite};
@@ -141,8 +142,17 @@ pub(crate) struct Game {
     pub entities: entities::Entities,
     /// Time of day and weather.
     pub env: env::Env,
+    /// The hashed world seed from Login/Respawn (`BiomeManager` zoom).
+    pub hashed_seed: i64,
     /// Client ticks run since the last frame (to step texture animations).
     pending_ticks: u32,
+}
+
+/// Weather vertices as bytes for the renderer.
+fn weather_bytes(v: &[weather::WeatherVertex]) -> Vec<u8> {
+    // SAFETY: WeatherVertex is #[repr(C)] f32/u8/u16 arrays (28 bytes) without padding.
+    unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
+        .to_vec()
 }
 
 impl Game {
@@ -304,6 +314,12 @@ impl App {
         let has_panorama = load_panorama(&assets, renderer);
         let view = WorldView::new(&assets, renderer, &*platform);
         let tex = |n: &str| assets.texture(&format!("environment/{n}"));
+        if let (Some(rain), Some(snow)) = (tex("rain"), tex("snow")) {
+            renderer.set_weather_textures(
+                (rain.width, rain.height, &rain.rgba),
+                (snow.width, snow.height, &snow.rgba),
+            );
+        }
         if let (Some(sun), Some(moon), Some(clouds)) =
             (tex("sun"), tex("moon_phases"), tex("clouds"))
         {
@@ -666,15 +682,25 @@ impl App {
                         min_y: g.world.shape.min_y,
                         flat: false,
                     };
-                    let fog = env::fog_color(&g.world, &g.registry, &dim, &g.env, partial, &fog_in);
-                    d.clear = fog;
+                    let fluid = env::camera_fluid(&g.world, eye);
+                    let fog = env::fog(
+                        &g.world,
+                        &g.registry,
+                        &dim,
+                        &g.env,
+                        partial,
+                        &fog_in,
+                        fluid,
+                        g.game_mode == 3,
+                    );
+                    d.clear = fog.color;
                     let mut frame = view::world_frame(
                         eye,
                         p.yaw,
                         p.pitch,
                         w as f32 / h.max(1) as f32,
                         self.render_distance,
-                        fog,
+                        &fog,
                     );
                     // LightTexture uses the sky darkening at partial tick 1.
                     let darken = env::sky_darken(
@@ -683,7 +709,19 @@ impl App {
                         g.env.thunder_level(1.0),
                     );
                     frame.lightmap = Some(env::lightmap(&dim, darken, g.env.flicker, 0.5));
-                    if dim.effects == "minecraft:overworld" {
+                    let (rain, snow) = weather::build(
+                        &g.world,
+                        &g.registry,
+                        g.hashed_seed,
+                        eye,
+                        g.env.ticks,
+                        partial,
+                        g.env.rain_level(partial),
+                    );
+                    frame.weather = [weather_bytes(&rain), weather_bytes(&snow)];
+                    // renderSky draws nothing from inside lava or powder snow.
+                    let sky_hidden = matches!(fluid, env::FogType::Lava | env::FogType::PowderSnow);
+                    if dim.effects == "minecraft:overworld" && !sky_hidden {
                         let tod = g.env.time_of_day(&dim);
                         let rain = g.env.rain_level(partial);
                         frame.sky = Some(mc_render::SkyFrame {
@@ -881,6 +919,7 @@ impl App {
             entities: entities::Entities::default(),
             env: env::Env::default(),
             pending_ticks: 0,
+            hashed_seed: 0,
         });
         self.screen = Screen::Connecting {
             status: self.tr("connect.connecting"),
@@ -947,6 +986,7 @@ impl App {
                     hashed_seed,
                 } => {
                     self.view.set_seed(hashed_seed);
+                    g.hashed_seed = hashed_seed;
                     g.joined = true;
                     g.entity_id = entity_id;
                     g.game_mode = game_mode;
@@ -976,6 +1016,7 @@ impl App {
                     hashed_seed,
                 } => {
                     self.view.set_seed(hashed_seed);
+                    g.hashed_seed = hashed_seed;
                     g.dimension = dimension;
                     g.game_mode = game_mode;
                     g.dimension_type = dimension_type.clone();
@@ -1275,6 +1316,29 @@ impl App {
             g.env.tick();
             g.pending_ticks += 1;
             let out = p.tick(&input, &g.world);
+            // LocalPlayer.aiStep: eyes adjust to water, ten times faster in spectator mode, and
+            // readjust ten ticks per tick out of it.
+            let wv = &mut g.env.water_vision_time;
+            if p.is_eye_in_water() {
+                *wv = (*wv + if g.game_mode == 3 { 10 } else { 1 }).clamp(0, 600);
+            } else if *wv > 0 {
+                *wv = (*wv - 10).clamp(0, 600);
+            }
+            // Gui.updateVignetteBrightness.
+            let dim = g
+                .registry
+                .dimension_render
+                .get(&g.dimension_type)
+                .cloned()
+                .unwrap_or_default();
+            let darken = env::sky_darken_levels(
+                g.env.time_of_day(&dim),
+                g.env.rain_level(1.0),
+                g.env.thunder_level(1.0),
+            );
+            let at = [p.pos[0], p.pos[1] + p.eye_height() as f64, p.pos[2]];
+            let dark = (1.0 - env::local_brightness(&g.world, &dim, at, darken)).clamp(0.0, 1.0);
+            g.env.vignette += (dark - g.env.vignette) * 0.01;
             let eye = p.eye_height();
             g.eye.1 = g.eye.0;
             g.eye.0 += (eye - g.eye.0) * 0.5;

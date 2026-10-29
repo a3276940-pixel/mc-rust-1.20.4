@@ -33,6 +33,10 @@ pub struct WorldFrame {
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// Cylindrical fog distance (terrain in air) rather than spherical (inside fluids).
+    pub fog_cylinder: bool,
+    /// Fog start and end for the sky.
+    pub sky_fog: [f32; 2],
     /// Render distance in chunks (the occlusion walk's range).
     pub render_distance: i32,
     /// New lightmap pixels (16x16 RGBA, block light along x, sky light along y), if changed.
@@ -41,6 +45,8 @@ pub struct WorldFrame {
     pub outline: Vec<[f32; 6]>,
     /// Entity triangles this frame, grouped by texture (see `Renderer::upload_entity_texture`).
     pub entities: Vec<EntityBatch>,
+    /// Rain and snow triangles (`mc_app` weather vertices, 28 bytes each).
+    pub weather: [Vec<u8>; 2],
     /// The overworld sky, drawn behind everything (none in the Nether).
     pub sky: Option<crate::SkyFrame>,
     pub clouds: Option<crate::CloudFrame>,
@@ -60,6 +66,8 @@ struct U {
     fog_color: vec4<f32>,
     params: vec4<f32>,
     screen: vec4<f32>,
+    // x: 1 for cylindrical fog distance, 0 for spherical
+    extra: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -78,7 +86,7 @@ fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) c: vec
     o.pos = u.view_proj * vec4<f32>(p, 1.0);
     o.uv = uv;
     o.color = c;
-    o.dist = length(p);
+    o.dist = select(length(p), max(length(p.xz), abs(p.y)), u.extra.x > 0.5);
     return o;
 }
 
@@ -89,8 +97,58 @@ fn fs(i: VO) -> @location(0) vec4<f32> {
     if (c.a < 0.1) {
         discard;
     }
-    let f = clamp((i.dist - u.params.x) / max(u.params.y - u.params.x, 0.001), 0.0, 1.0);
+    // linear_fog: smoothstep between start and end, as for terrain.
+    var f = 0.0;
+    if (i.dist > u.params.x) {
+        f = select(1.0, smoothstep(u.params.x, u.params.y, i.dist), i.dist < u.params.y);
+    }
     return vec4<f32>(mix(c.rgb, u.fog_color.rgb, f), 1.0);
+}
+"#;
+
+const WEATHER_SHADER: &str = r#"
+struct U {
+    view_proj: mat4x4<f32>,
+    fog_color: vec4<f32>,
+    params: vec4<f32>,
+    screen: vec4<f32>,
+    extra: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(3) var lightmap: texture_2d<f32>;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct VO {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) dist: f32,
+};
+
+// rendertype particle: the lightmap texel at UV2 / 16, no filtering.
+@vertex
+fn vs(@location(0) p: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) c: vec4<f32>, @location(3) light: vec2<u32>) -> VO {
+    var o: VO;
+    o.pos = u.view_proj * vec4<f32>(p, 1.0);
+    o.uv = uv;
+    let l = textureLoad(lightmap, vec2<i32>(i32(light.x / 16u), i32(light.y / 16u)), 0);
+    o.color = c * vec4<f32>(l.rgb, 1.0);
+    o.dist = select(length(p), max(length(p.xz), abs(p.y)), u.extra.x > 0.5);
+    return o;
+}
+
+@fragment
+fn fs(i: VO) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, i.uv) * i.color;
+    if (c.a < 0.1) {
+        discard;
+    }
+    var f = 0.0;
+    if (i.dist > u.params.x) {
+        f = select(1.0, smoothstep(u.params.x, u.params.y, i.dist), i.dist < u.params.y);
+    }
+    return vec4<f32>(mix(c.rgb, u.fog_color.rgb, f), c.a);
 }
 "#;
 
@@ -260,6 +318,12 @@ pub(crate) struct WorldRenderer {
     entity_sampler: wgpu::Sampler,
     entity_textures: Vec<wgpu::BindGroup>,
     entity_buf: wgpu::Buffer,
+    weather_pipeline: wgpu::RenderPipeline,
+    /// Rain and snow textures (repeating), once set.
+    weather_textures: Option<[wgpu::BindGroup; 2]>,
+    weather_buf: wgpu::Buffer,
+    /// Vertex counts of rain and snow this frame.
+    weather_counts: [u32; 2],
     /// (texture, first vertex, vertex count) for this frame.
     entity_draws: Vec<(u32, u32, u32)>,
     uniform: wgpu::Buffer,
@@ -309,6 +373,8 @@ struct U {
     params: vec4<f32>,
     // viewport width and height in pixels, outline width in pixels, atlas cell height
     screen: vec4<f32>,
+    // x: 1 for cylindrical fog distance, 0 for spherical
+    extra: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
@@ -357,8 +423,8 @@ fn finish(local: vec3<f32>, uv: vec2<f32>, cell: u32, rgb: vec3<f32>, block: u32
     o.tile = vec2<f32>(f32(a % cols) * u.params.z, f32(a / cols) * u.screen.w);
     o.anim = vec3<f32>(f32(b % cols) * u.params.z, f32(b / cols) * u.screen.w, f32(e >> 24u) / 255.0);
     o.color = vec4<f32>(rgb * lightmap_color(block, sky), 1.0);
-    // fog_distance with FogShape.CYLINDER.
-    o.dist = max(length(world.xz), abs(world.y));
+    // fog_distance with FogShape.CYLINDER or SPHERE.
+    o.dist = select(length(world), max(length(world.xz), abs(world.y)), u.extra.x > 0.5);
     o.flags = flags;
     return o;
 }
@@ -634,7 +700,7 @@ impl WorldRenderer {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("world uniform"),
-            size: 112,
+            size: 128,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -841,6 +907,48 @@ impl WorldRenderer {
             multiview: None,
             cache: None,
         });
+        // Weather: blended, depth-tested but not written, both sides (renderSnowAndRain).
+        let weather_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("weather"),
+            source: wgpu::ShaderSource::Wgsl(WEATHER_SHADER.into()),
+        });
+        let weather_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("weather"),
+            layout: Some(&entity_layout),
+            vertex: wgpu::VertexState {
+                module: &weather_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 28,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Unorm8x4, 3 => Uint16x2],
+                }],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &weather_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let weather_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("weather vertices"),
+            size: 21 * 21 * 6 * 28 * 2,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let entity_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("entity vertices"),
             size: 1 << 20,
@@ -864,6 +972,10 @@ impl WorldRenderer {
             entity_sampler: nearest_sampler(device, wgpu::AddressMode::ClampToEdge),
             entity_textures: Vec::new(),
             entity_buf,
+            weather_pipeline,
+            weather_textures: None,
+            weather_buf,
+            weather_counts: [0; 2],
             entity_draws: Vec::new(),
             uniform,
             bind_group,
@@ -911,6 +1023,58 @@ impl WorldRenderer {
             .flat_map(|v| v.to_ne_bytes())
             .collect();
         queue.write_buffer(&self.anim_buf, 0, &bytes);
+    }
+
+    /// The rain and snow textures (`environment/rain.png`, `snow.png`, RGBA8).
+    pub fn set_weather_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rain: (u32, u32, &[u8]),
+        snow: (u32, u32, &[u8]),
+    ) {
+        let sampler = nearest_sampler(device, wgpu::AddressMode::Repeat);
+        let group = |img: (u32, u32, &[u8])| {
+            let view = crate::gui::create_texture(device, queue, img.0, img.1, img.2)
+                .create_view(&Default::default());
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("weather texture"),
+                layout: &self.entity_tex_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+        self.weather_textures = Some([group(rain), group(snow)]);
+    }
+
+    /// Rain and snow, after the clouds like vanilla.
+    pub fn draw_weather<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some(textures) = &self.weather_textures else {
+            return;
+        };
+        let [rain, snow] = self.weather_counts;
+        if rain + snow == 0 {
+            return;
+        }
+        pass.set_pipeline(&self.weather_pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.weather_buf.slice(..));
+        if rain > 0 {
+            pass.set_bind_group(1, &textures[0], &[]);
+            pass.draw(0..rain, 0..1);
+        }
+        if snow > 0 {
+            pass.set_bind_group(1, &textures[1], &[]);
+            pass.draw(rain..rain + snow, 0..1);
+        }
     }
 
     /// Upload an entity texture; the id goes in `EntityBatch::texture`.
@@ -1094,6 +1258,7 @@ impl WorldRenderer {
             (w as f32 / 1920.0 * 2.5).max(2.5),
             self.cell_uv[1],
         ]);
+        u.extend([if f.fog_cylinder { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0]);
         if let Some(l) = &f.lightmap {
             write_region(queue, &self.lightmap, 0, 0, 0, 16, 16, l);
         }
@@ -1172,6 +1337,26 @@ impl WorldRenderer {
             }
         }
         self.line_count = (edges.len() / 6) as u32;
+        // Weather: rain then snow in one buffer.
+        let weather_bytes = f.weather[0].len() + f.weather[1].len();
+        if weather_bytes as u64 > self.weather_buf.size() {
+            self.weather_buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("weather vertices"),
+                size: (weather_bytes as u64).next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !f.weather[0].is_empty() {
+            queue.write_buffer(&self.weather_buf, 0, &f.weather[0]);
+        }
+        if !f.weather[1].is_empty() {
+            queue.write_buffer(&self.weather_buf, f.weather[0].len() as u64, &f.weather[1]);
+        }
+        self.weather_counts = [
+            (f.weather[0].len() / 28) as u32,
+            (f.weather[1].len() / 28) as u32,
+        ];
         // Entities: one buffer for the frame, a draw per texture batch.
         self.entity_draws.clear();
         let total: usize = f.entities.iter().map(|b| b.vertices.len()).sum();

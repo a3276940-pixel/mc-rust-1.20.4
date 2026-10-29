@@ -115,8 +115,7 @@ impl BlockModels {
         (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32
     }
 
-    /// Grass, foliage and water colour per biome (`Biome.getGrassColor` etc.; the swamp's
-    /// grass noise is approximated by its common colour).
+    /// Grass, foliage and water colour per biome (`Biome.getGrassColor` etc.).
     pub fn biome_colors(&self, climate: &[BiomeClimate]) -> Vec<[u32; 3]> {
         climate
             .iter()
@@ -126,7 +125,8 @@ impl BlockModels {
                 });
                 match c.grass_modifier {
                     1 => grass = ((grass & 0xFEFEFE) + 0x28340A) >> 1,
-                    2 => grass = 0x6A7039,
+                    // The swamp's two greens depend on the position; see `mesher::SWAMP_GRASS`.
+                    2 => grass = mesher::SWAMP_GRASS,
                     _ => {}
                 }
                 let foliage = c.foliage_color.unwrap_or_else(|| {

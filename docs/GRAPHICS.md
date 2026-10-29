@@ -20,6 +20,10 @@ with `javap`, not an imitation of how it looks.
 | Textures | The block atlas keeps 32×32 sprites (flowing water and lava), has `MipmapGenerator`'s four levels with its gamma-correct averaging and alpha cut-off, and animates every `.mcmeta` texture including interpolated ones. | Tests on mip values and frame stepping; distant terrain no longer shimmers. |
 | Fog and sky | Cylindrical smoothstep fog; `FogRenderer.setupColor` (biome fog colours, sunrise tint towards the sun, rain, the void); the sky disc, sunrise glow, sun, moon phases, 780 stars from seed 10842, the dark disc below the horizon. | Noon, sunset and night screenshots. |
 | Clouds | `LevelRenderer.renderClouds` (fancy): 12-block cells from `clouds.png` at y 192, shaded sides, drawn depth-first so only the nearest surface shows. | Screenshot. |
+| Fog inside fluids | `FogRenderer` for water (biome water fog colour faded over 5 s, the eyes adjusting over 30 s, closer in swamps), lava and powder snow; the Nether's thick fog; the moving water overlay on screen. | Underwater screenshots. |
+| Weather | `renderSnowAndRain`: sheets per column from the motion-blocking heightmap (checked against the server's for a whole chunk), rain or snow by `Biome.getTemperature` with height and frozen-ocean noise, vanilla's light boost for snow. | Rain screenshot; heightmap and noise tests. |
+| Vignette | `Gui.renderVignette`: edges darkened by how dark it is at the eyes, eased slowly. | Screenshot. |
+| Swamp grass | `BIOME_INFO_NOISE` decides between the swamp's two greens per column. | Noise tests (Java's `Random` reproduced exactly). |
 
 ## Faster than vanilla's approach (measured)
 
@@ -41,11 +45,8 @@ the title screen alone measures 2.0 ms of it.
 
 ## Not done yet
 
-- Underwater fog and the water overlay on screen; lava and powder snow fog.
-- Rain and snow, lightning flashes.
-- The End's sky box and the Nether's thick fog colours (the fog *distances* for them are not
-  ported either; only the overworld path is).
-- Swamp grass uses its usual colour instead of vanilla's noise-driven two-tone.
+- Lightning flashes, rain splashes and sounds.
+- The End's sky box.
 - Translucent faces aren't sorted back to front within a section (vanilla resorts them).
 - View bobbing, the hand and held item, the vignette, entity shadows.
 - Block entities (chests, signs, beds, banners) are still invisible.

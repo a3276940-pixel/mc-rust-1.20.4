@@ -61,6 +61,15 @@ pub struct Chunk {
     /// One entry per section plus one below and one above the world (sections + 2).
     pub sky_light: Vec<LightArray>,
     pub block_light: Vec<LightArray>,
+    /// Heightmap `MOTION_BLOCKING` per column (index z * 16 + x): the y just above the highest
+    /// block that blocks motion or holds fluid, the world's bottom if none. Kept up to date on
+    /// block changes like vanilla's client does (rain stops here).
+    pub motion_blocking: Vec<i32>,
+}
+
+/// `Heightmap.Types.MOTION_BLOCKING`: blocks motion or holds fluid.
+fn blocks_rain(s: BlockState) -> bool {
+    s.has_flag(crate::physics::flags::BLOCKS_MOTION) || s.fluid().is_some()
 }
 
 /// Light masks and arrays shared by Chunk Data and Update Light. Arrays stay boxed so they
@@ -194,7 +203,7 @@ impl Chunk {
         let mut block_light = vec![None; shape.sections() + 2];
         LightData::read(&mut r)?.apply(&mut sky_light, &mut block_light)?;
         r.expect_end("chunk data")?;
-        Ok(Chunk {
+        let mut c = Chunk {
             x,
             z,
             shape,
@@ -203,7 +212,12 @@ impl Chunk {
             block_entities,
             sky_light,
             block_light,
-        })
+            motion_blocking: Vec::new(),
+        };
+        c.motion_blocking = (0..256)
+            .map(|i| c.scan_motion_blocking(i & 15, i >> 4, c.shape.min_y + c.shape.height - 1))
+            .collect();
+        Ok(c)
     }
 
     fn section_index(&self, y: i32) -> Option<usize> {
@@ -222,7 +236,42 @@ impl Chunk {
         }
     }
 
+    /// The y above the highest motion-blocking block at or below `from`.
+    fn scan_motion_blocking(&self, x: usize, z: usize, from: i32) -> i32 {
+        let mut y = from;
+        while y >= self.shape.min_y {
+            match self.section_index(y) {
+                Some(s) if self.sections[s].block_count == 0 => {
+                    // Skip down to the top of the section below.
+                    y = ((y - self.shape.min_y) & !15) + self.shape.min_y - 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if blocks_rain(self.block(x, y, z)) {
+                return y + 1;
+            }
+            y -= 1;
+        }
+        self.shape.min_y
+    }
+
     pub fn set_block(&mut self, x: usize, y: i32, z: usize, state: BlockState) {
+        if !self.motion_blocking.is_empty() {
+            let i = z * 16 + x;
+            let h = self.motion_blocking[i];
+            if blocks_rain(state) && y >= h {
+                self.motion_blocking[i] = y + 1;
+            } else if !blocks_rain(state) && y == h - 1 {
+                self.set_block_raw(x, y, z, state);
+                self.motion_blocking[i] = self.scan_motion_blocking(x, z, y - 1);
+                return;
+            }
+        }
+        self.set_block_raw(x, y, z, state);
+    }
+
+    fn set_block_raw(&mut self, x: usize, y: i32, z: usize, state: BlockState) {
         if let Some(s) = self.section_index(y) {
             let i = ((y - self.shape.min_y) as usize & 15) << 8 | z << 4 | x;
             let sec = &mut self.sections[s];

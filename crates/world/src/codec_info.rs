@@ -51,6 +51,11 @@ pub struct BiomeClimate {
     pub water_color: u32,
     pub sky_color: u32,
     pub fog_color: u32,
+    pub water_fog_color: u32,
+    /// `has_precipitation`: rain or snow can fall here.
+    pub has_precipitation: bool,
+    /// `temperature_modifier: frozen` (frozen oceans: icy patches).
+    pub frozen: bool,
     pub grass_color: Option<u32>,
     pub foliage_color: Option<u32>,
     /// `grass_color_modifier`: 0 none, 1 dark_forest, 2 swamp.
@@ -66,6 +71,9 @@ impl Default for BiomeClimate {
             water_color: 0x3F76E4,
             sky_color: 0x78A7FF,
             fog_color: 0xC0D8FF,
+            water_fog_color: 0x050533,
+            has_precipitation: true,
+            frozen: false,
             grass_color: None,
             foliage_color: None,
             grass_modifier: 0,
@@ -84,11 +92,17 @@ fn climate(el: Option<&Nbt>) -> BiomeClimate {
     };
     c.temperature = f(el.get("temperature")).unwrap_or(c.temperature);
     c.downfall = f(el.get("downfall")).unwrap_or(c.downfall);
+    c.has_precipitation = el
+        .get("has_precipitation")
+        .and_then(Nbt::as_i64)
+        .map_or(c.has_precipitation, |v| v != 0);
+    c.frozen = el.get("temperature_modifier").and_then(Nbt::as_str) == Some("frozen");
     if let Some(fx) = el.get("effects") {
         let color = |k: &str| fx.get(k).and_then(Nbt::as_i64).map(|v| v as u32 & 0xFFFFFF);
         c.water_color = color("water_color").unwrap_or(c.water_color);
         c.sky_color = color("sky_color").unwrap_or(c.sky_color);
         c.fog_color = color("fog_color").unwrap_or(c.fog_color);
+        c.water_fog_color = color("water_fog_color").unwrap_or(c.water_fog_color);
         c.grass_color = color("grass_color");
         c.foliage_color = color("foliage_color");
         c.grass_modifier = match fx.get("grass_color_modifier").and_then(Nbt::as_str) {

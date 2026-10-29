@@ -31,7 +31,9 @@ pub struct DrawList {
     /// Camera for the world pass; `None` on menu screens.
     pub world: Option<crate::world::WorldFrame>,
     pub verts: Vec<Vertex>,
-    pub batches: Vec<(TextureId, Range<u32>)>,
+    /// Draw ranges: texture, vertices, and whether they multiply the screen instead of
+    /// blending over it.
+    pub batches: Vec<(TextureId, Range<u32>, bool)>,
 }
 
 impl DrawList {
@@ -66,6 +68,29 @@ impl DrawList {
         uvs: [[f32; 2]; 4],
         colors: [[u8; 4]; 4],
     ) {
+        self.push_quad(tex, corners, uvs, colors, false);
+    }
+
+    /// A quad that darkens what is under it by its colour, `blendFuncSeparate(ZERO,
+    /// ONE_MINUS_SRC_COLOR, ONE, ZERO)` (the vignette).
+    pub fn quad_multiply(
+        &mut self,
+        tex: TextureId,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        color: [u8; 4],
+    ) {
+        self.push_quad(tex, corners, uvs, [color; 4], true);
+    }
+
+    fn push_quad(
+        &mut self,
+        tex: TextureId,
+        corners: [[f32; 2]; 4],
+        uvs: [[f32; 2]; 4],
+        colors: [[u8; 4]; 4],
+        multiply: bool,
+    ) {
         let start = self.verts.len() as u32;
         for i in [0, 1, 2, 0, 2, 3] {
             self.verts.push(Vertex {
@@ -75,8 +100,8 @@ impl DrawList {
             });
         }
         match self.batches.last_mut() {
-            Some((t, r)) if *t == tex && r.end == start => r.end += 6,
-            _ => self.batches.push((tex, start..start + 6)),
+            Some((t, r, m)) if *t == tex && r.end == start && *m == multiply => r.end += 6,
+            _ => self.batches.push((tex, start..start + 6, multiply)),
         }
     }
 
@@ -119,6 +144,8 @@ struct Texture {
 
 pub(crate) struct GuiPipeline {
     pipeline: wgpu::RenderPipeline,
+    /// For quads that darken the screen by their colour.
+    multiply: wgpu::RenderPipeline,
     tex_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
@@ -184,7 +211,8 @@ impl GuiPipeline {
             bind_group_layouts: &[&uniform_layout, &tex_layout],
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make = |blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("gui"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -206,12 +234,26 @@ impl GuiPipeline {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             multiview: None,
             cache: None,
+        })
+        };
+        let pipeline = make(wgpu::BlendState::ALPHA_BLENDING);
+        let multiply = make(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::Zero,
+                operation: wgpu::BlendOperation::Add,
+            },
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gui uniform"),
@@ -236,6 +278,7 @@ impl GuiPipeline {
         });
         GuiPipeline {
             pipeline,
+            multiply,
             tex_layout,
             sampler: nearest_sampler(device, wgpu::AddressMode::Repeat),
             uniform,
@@ -304,11 +347,15 @@ impl GuiPipeline {
         if list.verts.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.uniform_group, &[]);
         pass.set_vertex_buffer(0, self.vbuf.slice(..));
-        for (tex, range) in &list.batches {
+        for (tex, range, multiply) in &list.batches {
             if let Some(t) = self.textures.get(tex.0) {
+                pass.set_pipeline(if *multiply {
+                    &self.multiply
+                } else {
+                    &self.pipeline
+                });
                 pass.set_bind_group(1, &t.bind_group, &[]);
                 pass.draw(range.clone(), 0..1);
             }

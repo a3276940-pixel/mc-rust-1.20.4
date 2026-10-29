@@ -164,6 +164,13 @@ impl Renderer {
         ));
     }
 
+    /// The rain and snow textures (see `WorldRenderer::set_weather_textures`).
+    pub fn set_weather_textures(&mut self, rain: (u32, u32, &[u8]), snow: (u32, u32, &[u8])) {
+        if let Some(w) = &mut self.world {
+            w.set_weather_textures(&self.gpu.device, &self.gpu.queue, rain, snow);
+        }
+    }
+
     /// Point animated atlas cells at their current frames (see
     /// `WorldRenderer::set_animation_frames`).
     pub fn set_animation_frames(&mut self, frames: &[(u32, u32)]) {
@@ -259,7 +266,7 @@ impl Renderer {
                     &self.gpu.queue,
                     &frame.view_proj,
                     frame.fog_color,
-                    frame.fog_end,
+                    frame.sky_fog,
                     frame.sky.as_ref(),
                 );
             }
@@ -304,6 +311,7 @@ impl Renderer {
             if let Some(clouds) = &self.clouds {
                 clouds.draw(&mut pass);
             }
+            world.draw_weather(&mut pass);
             gui_load = wgpu::LoadOp::Load;
         }
         {

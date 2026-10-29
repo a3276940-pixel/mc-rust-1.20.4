@@ -476,6 +476,10 @@ pub fn zoomed_quart(seed: i64, x: i32, y: i32, z: i32) -> [i32; 3] {
 
 // ---- Meshing ----
 
+/// Stands in for a swamp's grass colour in [`MeshEnv::colors`]: it is worked out per column
+/// from noise (`GrassColorModifier.SWAMP`).
+pub const SWAMP_GRASS: u32 = u32::MAX;
+
 const GRASS: usize = 0;
 const FOLIAGE: usize = 1;
 const WATER: usize = 2;
@@ -629,7 +633,13 @@ impl Mesher<'_> {
         for dz in -2..=2 {
             for dx in -2..=2 {
                 let id = self.biome(x + dx, y, z + dz) as usize;
-                let c = self.env.colors.get(id).map_or(0xFFFFFF, |c| c[resolver]);
+                let mut c = self.env.colors.get(id).map_or(0xFFFFFF, |c| c[resolver]);
+                if c == SWAMP_GRASS {
+                    c = mc_world::noise::swamp_grass(
+                        self.origin[0] + x + dx,
+                        self.origin[2] + z + dz,
+                    );
+                }
                 r += c >> 16 & 255;
                 g += c >> 8 & 255;
                 b += c & 255;
