@@ -5,7 +5,7 @@ A Minecraft: Java Edition **1.20.4 (protocol 765)** client in Rust, targeting iP
 No Mojang assets or code are bundled: textures, models and sounds are read at runtime from
 the user's own 1.20.4 client jar.
 
-**Status: steps 1 (protocol), 2 (world), 3 (rendering), 4 (input and movement) and 5 (gameplay: hotbar, breaking and placing, entities, chat) done and verified on the desktop build, plus vanilla-style menus and vanilla's graphics (smooth lighting, lightmap, mipmaps, sky, clouds) with occlusion culling. Not yet run on an iPad.** See
+**Status: steps 1 (protocol), 2 (world), 3 (rendering), 4 (input and movement) and 5 (gameplay: hotbar, breaking and placing, entities, chat) done and verified on the desktop build, plus vanilla-style menus and vanilla's graphics (smooth lighting, lightmap, mipmaps, sky and End sky, clouds, weather and lightning, fog, block entities with sign text, the first-person hand and held items, view bobbing, entity shadows, dropped items, XP orbs, boats and minecarts, sorted translucency) with occlusion culling. Not yet run on an iPad.** See
 [docs/STEP1.md](docs/STEP1.md), [docs/STEP2.md](docs/STEP2.md), [docs/STEP3.md](docs/STEP3.md), [docs/STEP4.md](docs/STEP4.md), [docs/STEP5.md](docs/STEP5.md), [docs/GRAPHICS.md](docs/GRAPHICS.md) and [docs/FRONTEND.md](docs/FRONTEND.md) for what
 works, what is stubbed, and measurements.
 
