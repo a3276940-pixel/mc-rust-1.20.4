@@ -47,6 +47,8 @@ pub struct Entity {
     on_ground: bool,
     /// `ItemEntity.bobOffs`.
     bob_offs: f32,
+    /// Boats: their wood type (entity data 11).
+    variant: i32,
 }
 
 /// `LightningBolt`: flashes a few times, each with a new shape.
@@ -144,6 +146,7 @@ impl Entities {
                 vel: s.velocity.map(|v| v as f64 / 8000.0),
                 on_ground: false,
                 bob_offs: self.random.next_float() * PI * 2.0,
+                variant: 0,
             },
         );
     }
@@ -173,10 +176,12 @@ impl Entities {
             return;
         };
         for (index, v) in &m.values {
-            if let (8, play::MetaValue::Item(s)) = (index, v) {
-                if e.kind == "item" {
-                    e.item = s.clone();
+            match (index, v) {
+                (8, play::MetaValue::Item(s)) if e.kind == "item" => e.item = s.clone(),
+                (11, play::MetaValue::Int(t)) if matches!(e.kind, "boat" | "chest_boat") => {
+                    e.variant = *t
                 }
+                _ => {}
             }
         }
     }
@@ -308,6 +313,34 @@ impl Entities {
                 rel[2] as f32 + r,
             ];
             if !aabb_visible(&planes, lo, hi) {
+                continue;
+            }
+            if e.kind.ends_with("boat") || e.kind.ends_with("minecart") {
+                let lm = light_at(world, lightmap, p, h * 0.85);
+                let relf = rel.map(|c| c as f32);
+                let mut add = |t: &str, v: &[EntityVertex]| out(t, false, v);
+                if e.kind.ends_with("boat") {
+                    mc_mesh::vehicles::boat(e.kind, e.variant, e.yaw, relf, lm, &mut add);
+                } else {
+                    mc_mesh::vehicles::minecart(e.id, e.yaw, e.pitch, relf, lm, &mut add);
+                }
+                let d = rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2];
+                let strength = (1.0 - d / 256.0) as f32;
+                if strength > 0.0 {
+                    verts.clear();
+                    shadow(
+                        world,
+                        p,
+                        camera,
+                        shadow_radius(e.kind),
+                        strength,
+                        light,
+                        &mut verts,
+                    );
+                    if !verts.is_empty() {
+                        out("misc/shadow", true, &verts);
+                    }
+                }
                 continue;
             }
             if e.kind == "item" || e.kind == "experience_orb" {

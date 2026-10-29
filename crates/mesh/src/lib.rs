@@ -9,6 +9,7 @@ pub mod items;
 pub mod mesher;
 pub mod models;
 mod render_layers;
+pub mod vehicles;
 
 use atlas::{Atlas, Layer};
 use mc_assets::{Assets, Image};
