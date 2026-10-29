@@ -5,8 +5,8 @@ A Minecraft: Java Edition **1.20.4 (protocol 765)** client in Rust, targeting iP
 No Mojang assets or code are bundled: textures, models and sounds are read at runtime from
 the user's own 1.20.4 client jar.
 
-**Status: steps 1 (protocol), 2 (world), 3 (rendering), 4 (input and movement) and 5 (gameplay: hotbar, breaking and placing, entities, chat) done and verified on the desktop build, plus vanilla-style menus. Not yet run on an iPad.** See
-[docs/STEP1.md](docs/STEP1.md), [docs/STEP2.md](docs/STEP2.md), [docs/STEP3.md](docs/STEP3.md), [docs/STEP4.md](docs/STEP4.md), [docs/STEP5.md](docs/STEP5.md) and [docs/FRONTEND.md](docs/FRONTEND.md) for what
+**Status: steps 1 (protocol), 2 (world), 3 (rendering), 4 (input and movement) and 5 (gameplay: hotbar, breaking and placing, entities, chat) done and verified on the desktop build, plus vanilla-style menus and vanilla's graphics (smooth lighting, lightmap, mipmaps, sky, clouds) with occlusion culling. Not yet run on an iPad.** See
+[docs/STEP1.md](docs/STEP1.md), [docs/STEP2.md](docs/STEP2.md), [docs/STEP3.md](docs/STEP3.md), [docs/STEP4.md](docs/STEP4.md), [docs/STEP5.md](docs/STEP5.md), [docs/GRAPHICS.md](docs/GRAPHICS.md) and [docs/FRONTEND.md](docs/FRONTEND.md) for what
 works, what is stubbed, and measurements.
 
 ## Layout
@@ -18,10 +18,10 @@ works, what is stubbed, and measurements.
 | `crates/platform` (`mc-platform`) | traits for logging and HTTPS (`Platform`, `HttpClient`) | traits only |
 | `crates/client` (`mc-client`) | connection state machine, login/configuration/play handling, session thread, accounts | no |
 | `crates/assets` (`mc-assets`) | reads the user's jar at runtime: zip, PNG, bitmap font, language, splashes | no |
-| `crates/mesh` (`mc-mesh`) | block models and atlas from the jar, section meshing (greedy faces, tints, light, fluids), item icons, entity models (extracted geometry) and posing | no |
+| `crates/mesh` (`mc-mesh`) | block models and atlas from the jar (mipmaps, animations), section meshing (smooth lighting, culling, biome blending, fluids, section visibility), item icons, entity models (extracted geometry) and posing | no |
 | `crates/physics` (`mc-physics`) | vanilla player movement: voxel collision, step-up, friction, fluids, climbing; crosshair ray | no |
 | `crates/input` (`mc-input`) | held keys and touch controls (joystick, buttons, look drag, tap / long press) | no |
-| `crates/render` (`mc-render`) | wgpu renderer: world pass (pooled section buffers, 3 layers, fog, frustum culling), GUI quads, title panorama, offscreen screenshots | no |
+| `crates/render` (`mc-render`) | wgpu renderer: world pass (pooled section buffers, lightmap, fog, occlusion and frustum culling), sky and clouds, GUI quads, title panorama, offscreen screenshots | no |
 | `crates/app` (`mc-app`) | vanilla-style screens, server list, connection flow; shared by desktop and iOS | no |
 | `crates/desktop` (`mc-rs`, `mcc`) | winit window and headless debug CLI for Windows/Linux | desktop impl |
 | `crates/ffi` (`libmcclient.a`) | C ABI over `mc-client` for the iOS shell | — |

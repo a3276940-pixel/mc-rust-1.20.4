@@ -1,0 +1,61 @@
+# Vanilla graphics and speed
+
+Date: 2026-10-29. Tested on a Windows 11 laptop (RTX 3060 Laptop GPU, Vulkan) with the
+release build against a local vanilla 1.20.4 server (view distance 8). **Nothing was run on
+an iPad.** The iOS build compiles in CI.
+
+Each piece below is a port of the 1.20.4 client's own code, read from the game's bytecode
+with `javap`, not an imitation of how it looks.
+
+## Looks like vanilla (tested)
+
+| Area | What it follows | Evidence |
+|---|---|---|
+| Smooth lighting | `ModelBlockRenderer.AmbientOcclusionFace`: corner neighbours, diagonals, the partial-face weights, and vanilla's quirk of reusing corner 0 for every diagonal that is shut. Blocks that emit light or whose model sets `ambientocclusion: false` use flat lighting. | A synthetic test checks that floor corners touching a block are darker; screenshots show the darkening at the foot of walls and under ledges. |
+| Lightmap | `LightTexture.updateLightTexture`: sky darkening over the day, block-light flicker and its warm tint, gamma 0.5, the End's forced-bright map. Sampled per vertex like the shaders, including their half-texel offset. | Unit tests on the lightmap corners; noon, sunset and night screenshots. |
+| Face culling | `Block.shouldRenderFace` against each state's face occlusion shapes (extracted), and the `skipRendering` rules for glass, panes and mangrove roots. | Unit test on slab and stone face shapes. |
+| Models | Random weighted variants picked with vanilla's seeded `Random` (rotated grass, stone, dirt), model offsets (grass, flowers), `uvlock`, `FaceBakery`'s facing and corner order, render layers from `ItemBlockRenderTypes`. | Tests on variant counts, layers and uvlock; grass tops visibly vary. |
+| Biome colours | `ClientLevel.calculateBlockTint`: a 5×5 average of `BiomeManager`'s fuzzy (seeded) biome lookup. | Unit test on the zoom; borders blend in screenshots. |
+| Water and lava | `LiquidBlockRenderer`: corner heights, flowing texture rotated to the flow, overlays next to glass and leaves, the second top face from below. | Screenshots of the ocean. |
+| Textures | The block atlas keeps 32×32 sprites (flowing water and lava), has `MipmapGenerator`'s four levels with its gamma-correct averaging and alpha cut-off, and animates every `.mcmeta` texture including interpolated ones. | Tests on mip values and frame stepping; distant terrain no longer shimmers. |
+| Fog and sky | Cylindrical smoothstep fog; `FogRenderer.setupColor` (biome fog colours, sunrise tint towards the sun, rain, the void); the sky disc, sunrise glow, sun, moon phases, 780 stars from seed 10842, the dark disc below the horizon. | Noon, sunset and night screenshots. |
+| Clouds | `LevelRenderer.renderClouds` (fancy): 12-block cells from `clouds.png` at y 192, shaded sides, drawn depth-first so only the nearest surface shows. | Screenshot. |
+
+## Faster than vanilla's approach (measured)
+
+| Change | Effect on the test world |
+|---|---|
+| Full faces are 20-byte records (position, UV turn, per-corner light) instead of 64-byte quads; evenly lit runs still merge | GPU mesh data **31.9 MiB**, down from 37.6 MiB before this work, with smooth lighting on (the 4 random rotations of stone and grass stop most merging). |
+| Occlusion culling: vanilla's `SectionOcclusionGraph` walk over each section's `VisGraph` result, cached until the camera changes section | Underground in rock: **5 sections drawn** instead of everything in the frustum. Outdoors it costs about 0.1 ms only when the camera crosses a section. |
+| Entities drawn only within vanilla's 64 × size distance and inside the frustum | App time per frame 3.2 → 1.1 ms in a forest full of mobs. |
+| Animated textures: every frame lives in the atlas and the shader picks the frame (and blends the next) from a 16 KB table | One small buffer write per tick instead of about 200 texture copies (0.7–1.2 ms on tick frames). |
+| Meshing threads gather their own neighbourhoods from shared chunk snapshots | The worst frame while chunks stream in dropped from 15+ ms to about 7 ms. |
+| Block and light changes remesh only the sections within two blocks, ahead of chunk loading | A block placed by the server is drawn within 300 ms (screenshot taken then); before, five whole chunk columns were remeshed. |
+
+Frame cost at 1280×720 looking over the forest and ocean (174 sections, 133k quads): about
+**0.5–1.1 ms app update + 0.6–1.1 ms command encoding** on the CPU. The benchmark's
+"GPU wait" (2.4–2.9 ms) is mostly the synchronous submit-and-wait of the screenshot mode:
+the title screen alone measures 2.0 ms of it.
+
+**iPad: not measured.**
+
+## Not done yet
+
+- Underwater fog and the water overlay on screen; lava and powder snow fog.
+- Rain and snow, lightning flashes.
+- The End's sky box and the Nether's thick fog colours (the fog *distances* for them are not
+  ported either; only the overworld path is).
+- Swamp grass uses its usual colour instead of vanilla's noise-driven two-tone.
+- Translucent faces aren't sorted back to front within a section (vanilla resorts them).
+- View bobbing, the hand and held item, the vignette, entity shadows.
+- Block entities (chests, signs, beds, banners) are still invisible.
+
+## Decisions
+
+- **Ports, not lookalikes.** Every formula above was checked against the 1.20.4 bytecode;
+  where vanilla has odd behaviour (the AO diagonal fallback, the lightmap's half-texel
+  sampling) it is copied.
+- **Tables come from the game at development time** (render flags, face shapes, render
+  layers, entity sizes), like the earlier physics data; no game code ships.
+- **Speed comes from data layout and culling**, not from drawing less than vanilla: the same
+  faces, light and fog reach the screen.

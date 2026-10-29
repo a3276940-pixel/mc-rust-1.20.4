@@ -15,6 +15,12 @@ use std::collections::HashMap;
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// All faces of a section see each other.
+const ALL_VISIBLE: u64 = (1 << 36) - 1;
+
+/// Atlas cells the animation table covers (cell indices are 12 bits).
+const ANIM_CELLS: u32 = 4096;
+
 /// Bytes per merged-face record and per other quad (4 vertices × 16 bytes).
 const FACE_BYTES: u64 = 20;
 const QUAD_BYTES: u64 = 64;
@@ -27,6 +33,8 @@ pub struct WorldFrame {
     pub fog_color: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// Render distance in chunks (the occlusion walk's range).
+    pub render_distance: i32,
     /// New lightmap pixels (16x16 RGBA, block light along x, sky light along y), if changed.
     pub lightmap: Option<Vec<u8>>,
     /// Boxes to outline (the targeted block), camera-relative: min x, y, z, max x, y, z.
@@ -92,6 +100,8 @@ pub struct SectionUpload<'a> {
     pub key: (i32, i32, i32),
     pub faces: [&'a [u8]; 2],
     pub quads: [&'a [u8]; 3],
+    /// Which faces see each other through the section (`mc_mesh::mesher::visibility`).
+    pub visibility: u64,
 }
 
 /// A section's ranges in the pools: (first unit, unit count).
@@ -260,6 +270,12 @@ pub(crate) struct WorldRenderer {
     offset_stride: u64,
     offset_slots: u64,
     sections: HashMap<(i32, i32, i32), GpuSection>,
+    /// Meshed chunk columns and their sections' visibility, for occlusion culling.
+    columns: HashMap<(i32, i32), crate::occlusion::Column>,
+    /// The last occlusion walk, and the camera section and distance it was made for; like
+    /// vanilla, it's redone when either changes or a section's visibility does.
+    reachable: Vec<crate::occlusion::Key>,
+    reachable_for: Option<([i32; 3], i32)>,
     face_arena: Arena,
     quad_arena: Arena,
     index: wgpu::Buffer,
@@ -268,7 +284,9 @@ pub(crate) struct WorldRenderer {
     /// Atlas cell size in normalised coordinates (width, height).
     cell_uv: [f32; 2],
     atlas_cols: f32,
-    atlas: wgpu::Texture,
+    /// Per atlas cell: frame cells shown and their blend (`mc_mesh::atlas::AnimationFrame`).
+    anim_table: Vec<u32>,
+    anim_buf: wgpu::Buffer,
     lightmap: wgpu::Texture,
     pub stats: WorldStats,
 }
@@ -297,6 +315,8 @@ struct U {
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var lightmap: texture_2d<f32>;
 @group(0) @binding(4) var lightmap_samp: sampler;
+// Per atlas cell (four per vector): frame cell a | frame cell b << 12 | blend << 24.
+@group(0) @binding(5) var<uniform> anim: array<vec4<u32>, 1024>;
 
 struct Section {
     offset: vec4<f32>,
@@ -315,6 +335,8 @@ struct VO {
     // x: repeat within one cell (merged faces), y: sprite size in cells, z: 1 = no mipmaps,
     // w: texture transform (mesher::uv_transform).
     @location(4) @interpolate(flat) flags: vec4<f32>,
+    // Animated sprites: the next frame's corner and how far to blend towards it.
+    @location(5) @interpolate(flat) anim: vec3<f32>,
 };
 
 // minecraft_sample_lightmap: the 16x16 lightmap, filtered, at (block, sky) / 256.
@@ -329,7 +351,11 @@ fn finish(local: vec3<f32>, uv: vec2<f32>, cell: u32, rgb: vec3<f32>, block: u32
     var o: VO;
     o.pos = u.view_proj * vec4<f32>(world, 1.0);
     o.uv = uv;
-    o.tile = vec2<f32>(f32(cell % cols) * u.params.z, f32(cell / cols) * u.screen.w);
+    let e = anim[cell >> 2u][cell & 3u];
+    let a = e & 4095u;
+    let b = (e >> 12u) & 4095u;
+    o.tile = vec2<f32>(f32(a % cols) * u.params.z, f32(a / cols) * u.screen.w);
+    o.anim = vec3<f32>(f32(b % cols) * u.params.z, f32(b / cols) * u.screen.w, f32(e >> 24u) / 255.0);
     o.color = vec4<f32>(rgb * lightmap_color(block, sky), 1.0);
     // fog_distance with FogShape.CYLINDER.
     o.dist = max(length(world.xz), abs(world.y));
@@ -412,7 +438,13 @@ fn sample(i: VO) -> vec4<f32> {
     let dy = dpdy(smooth_uv) * grad;
     let t = uv_transform(u32(i.flags.w), select(i.uv, fract(i.uv), i.flags.x > 0.5));
     let inside = clamp(t, vec2<f32>(0.0005), vec2<f32>(i.flags.y - 0.0005));
-    return textureSampleGrad(atlas, samp, i.tile + inside * cell, dx, dy) * i.color;
+    var c = textureSampleGrad(atlas, samp, i.tile + inside * cell, dx, dy);
+    if (i.anim.z > 0.0) {
+        // InterpolationData: colour channels blend, alpha stays this frame's.
+        let next = textureSampleGrad(atlas, samp, i.anim.xy + inside * cell, dx, dy);
+        c = vec4<f32>(mix(c.rgb, next.rgb, i.anim.z), c.a);
+    }
+    return c * i.color;
 }
 
 // linear_fog: smoothstep between start and end.
@@ -539,6 +571,16 @@ impl WorldRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let offsets_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -596,6 +638,23 @@ impl WorldRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Animated sprites: per atlas cell, the frame cells shown and their blend; every cell
+        // starts out showing itself.
+        let anim_table: Vec<u32> = (0..ANIM_CELLS).map(|c| c | c << 12).collect();
+        let anim_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("animation table"),
+            size: ANIM_CELLS as u64 * 4,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(
+            &anim_buf,
+            0,
+            &anim_table
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect::<Vec<u8>>(),
+        );
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world"),
             layout: &layout_bg,
@@ -619,6 +678,10 @@ impl WorldRenderer {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&lightmap_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: anim_buf.as_entire_binding(),
                 },
             ],
         });
@@ -810,6 +873,9 @@ impl WorldRenderer {
             offset_stride,
             offset_slots,
             sections: HashMap::new(),
+            columns: HashMap::new(),
+            reachable: Vec::new(),
+            reachable_for: None,
             // 3 MiB and 4 MiB to start; they grow by half again as the world fills in.
             face_arena: Arena::new(device, "section faces", FACE_BYTES, 1 << 18),
             quad_arena: Arena::new(device, "section quads", QUAD_BYTES, 1 << 16),
@@ -821,25 +887,30 @@ impl WorldRenderer {
                 cell_px as f32 / atlas[0].1 as f32,
             ],
             atlas_cols: (atlas[0].0 / cell_px) as f32,
-            atlas: atlas_tex,
+            anim_table,
+            anim_buf,
             lightmap,
             stats: WorldStats::default(),
         }
     }
 
-    /// Replace a rectangle of the block atlas at one mipmap level (animated sprites).
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_atlas(
-        &self,
-        queue: &wgpu::Queue,
-        level: u32,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
-        rgba: &[u8],
-    ) {
-        write_region(queue, &self.atlas, level, x, y, w, h, rgba);
+    /// Point animated cells at their current frames: `(cell, a | b << 12 | blend << 24)`.
+    /// One small buffer write, however many sprites changed.
+    pub fn set_animation_frames(&mut self, queue: &wgpu::Queue, frames: &[(u32, u32)]) {
+        if frames.is_empty() {
+            return;
+        }
+        for &(cell, packed) in frames {
+            if let Some(e) = self.anim_table.get_mut(cell as usize) {
+                *e = packed;
+            }
+        }
+        let bytes: Vec<u8> = self
+            .anim_table
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        queue.write_buffer(&self.anim_buf, 0, &bytes);
     }
 
     /// Upload an entity texture; the id goes in `EntityBatch::texture`.
@@ -899,8 +970,31 @@ impl WorldRenderer {
         })
     }
 
+    /// A chunk column was sent for meshing: its sections start out see-through (empty ones
+    /// stay that way) until their meshes report otherwise.
+    pub fn column_ready(&mut self, cx: i32, cz: i32, min_sy: i32, count: usize) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.columns.entry((cx, cz)) {
+            e.insert(crate::occlusion::Column {
+                min_sy,
+                vis: vec![ALL_VISIBLE; count],
+            });
+            self.reachable_for = None;
+        }
+    }
+
     pub fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, s: &SectionUpload) {
         self.remove_section(s.key);
+        if let Some(c) = self.columns.get_mut(&(s.key.0, s.key.2)) {
+            if let Some(v) = usize::try_from(s.key.1 - c.min_sy)
+                .ok()
+                .and_then(|i| c.vis.get_mut(i))
+            {
+                if *v != s.visibility {
+                    *v = s.visibility;
+                    self.reachable_for = None;
+                }
+            }
+        }
         let mut g = GpuSection::default();
         for (slot, bytes) in g.faces.iter_mut().zip(s.faces) {
             *slot = self.face_arena.put(device, queue, bytes);
@@ -927,6 +1021,9 @@ impl WorldRenderer {
     }
 
     pub fn remove_chunk(&mut self, cx: i32, cz: i32) {
+        if self.columns.remove(&(cx, cz)).is_some() {
+            self.reachable_for = None;
+        }
         let keys: Vec<_> = self
             .sections
             .keys()
@@ -946,6 +1043,8 @@ impl WorldRenderer {
 
     pub fn clear(&mut self) {
         self.sections.clear();
+        self.columns.clear();
+        self.reachable_for = None;
         self.face_arena.list.clear();
         self.quad_arena.list.clear();
     }
@@ -1001,9 +1100,16 @@ impl WorldRenderer {
         queue.write_buffer(&self.uniform, 0, &f32s_to_bytes(&u));
 
         let planes = frustum_planes(&f.view_proj);
+        // Occlusion culling first (vanilla's smart cull), then frustum and fog distance.
+        let cam_sec = f.camera.map(|c| (c / 16.0).floor() as i32);
+        if self.reachable_for != Some((cam_sec, f.render_distance)) {
+            self.reachable = crate::occlusion::visible(&self.columns, f.camera, f.render_distance);
+            self.reachable_for = Some((cam_sec, f.render_distance));
+        }
         let mut visible: Vec<((i32, i32, i32), [f32; 3], f32)> = self
-            .sections
-            .keys()
+            .reachable
+            .iter()
+            .filter(|k| self.sections.contains_key(k))
             .filter_map(|&k| {
                 let o = [
                     (k.0 as f64 * 16.0 - f.camera[0]) as f32,
@@ -1012,8 +1118,9 @@ impl WorldRenderer {
                 ];
                 let c = [o[0] + 8.0, o[1] + 8.0, o[2] + 8.0];
                 let dist2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+                // Fog is cylindrical, so the cut is too (half a section diagonal of slack).
                 let far = f.fog_end + 14.0;
-                if dist2 > far * far
+                if (c[0] * c[0] + c[2] * c[2]).max(c[1] * c[1]) > far * far
                     || !aabb_visible(&planes, o, [o[0] + 16.0, o[1] + 16.0, o[2] + 16.0])
                 {
                     return None;

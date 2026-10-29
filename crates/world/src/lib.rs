@@ -12,4 +12,4 @@ pub mod store;
 pub use chunk::{Chunk, WorldShape};
 pub use codec_info::{BiomeClimate, DimensionRender, RegistryInfo};
 pub use registry::BlockState;
-pub use store::{Neighborhood, World};
+pub use store::{ChunkArea, Neighborhood, World};

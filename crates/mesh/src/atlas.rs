@@ -33,18 +33,35 @@ pub struct SpriteRect {
     pub span: u32,
 }
 
-/// An animated sprite's state (`SpriteContents.AnimatedTexture` and its ticker).
+/// An animated sprite's state (`SpriteContents.AnimatedTexture` and its ticker). Every frame
+/// image has its own cells in the atlas; animating only changes which one the shader samples.
 struct Animation {
-    /// The sprite's top-left pixel in the atlas.
-    x: u32,
-    y: u32,
+    /// The sprite's own top-left cell (the one models refer to).
+    cell: u32,
+    /// Top-left cell of each frame image.
+    image_cells: Vec<u32>,
     /// (frame image index, ticks shown).
     frames: Vec<(usize, u32)>,
     interpolate: bool,
-    /// Each frame's image at every mip level.
-    images: Vec<Vec<Image>>,
     frame: usize,
     sub: u32,
+}
+
+/// What an animated sprite shows: frame image `a` blended towards `b` by `blend` / 255.
+/// Vanilla interpolates each colour channel and keeps the alpha of `a`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnimationFrame {
+    pub cell: u32,
+    pub a: u32,
+    pub b: u32,
+    pub blend: u8,
+}
+
+impl AnimationFrame {
+    /// Packed for the shader's lookup table: `a | b << 12 | blend << 24`.
+    pub fn packed(&self) -> u32 {
+        self.a | self.b << 12 | (self.blend as u32) << 24
+    }
 }
 
 pub struct Atlas {
@@ -60,13 +77,6 @@ pub struct Atlas {
 /// The atlas's animated sprites, stepped by the render thread.
 #[derive(Default)]
 pub struct Animations(Vec<Animation>);
-
-/// A sprite whose pixels changed: its rectangle and new pixels at every mip level.
-pub struct SpriteUpdate {
-    pub x: u32,
-    pub y: u32,
-    pub levels: Vec<Image>,
-}
 
 impl Atlas {
     /// Cell (column, row) of a cell index.
@@ -102,40 +112,59 @@ impl Atlas {
                 }
             })
             .collect();
-        // Place 2x2 sprites first in the top rows, then fill the remaining cells in order.
-        let small = loaded.iter().filter(|(f, _)| span_of(&f[0]) == 1).count() as u32;
-        let big = loaded.len() as u32 - small;
+        // Animated sprites keep every frame image in the atlas: the first shown frame in the
+        // sprite's own cell, the rest in cells of their own. 2x2 images go first in the top
+        // rows, then 1x1 images fill the remaining cells in order.
+        let images_of =
+            |l: &(Vec<Image>, Option<Meta>)| if l.1.is_some() { l.0.len() as u32 } else { 1 };
+        let small: u32 = loaded
+            .iter()
+            .filter(|l| span_of(&l.0[0]) == 1)
+            .map(images_of)
+            .sum();
+        let big: u32 = loaded
+            .iter()
+            .filter(|l| span_of(&l.0[0]) == 2)
+            .map(images_of)
+            .sum();
         let cols = ((small + 4 * big) as f32).sqrt().ceil().max(2.0) as u32;
         let cols = cols + cols % 2;
         let mut used = vec![false; (cols * cols * 2) as usize];
-        let mut rects = vec![SpriteRect { cell: 0, span: 1 }; loaded.len()];
+        // Top-left cell of every image of every sprite.
+        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); loaded.len()];
         let mut next_big = 0u32;
-        for (i, (frames, _)) in loaded.iter().enumerate() {
-            if span_of(&frames[0]) == 2 {
-                let (col, row) = (next_big % (cols / 2) * 2, next_big / (cols / 2) * 2);
-                next_big += 1;
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    used[((row + dy) * cols + col + dx) as usize] = true;
+        for (i, l) in loaded.iter().enumerate() {
+            if span_of(&l.0[0]) == 2 {
+                for _ in 0..images_of(l) {
+                    let (col, row) = (next_big % (cols / 2) * 2, next_big / (cols / 2) * 2);
+                    next_big += 1;
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        used[((row + dy) * cols + col + dx) as usize] = true;
+                    }
+                    cells[i].push(row * cols + col);
                 }
-                rects[i] = SpriteRect {
-                    cell: row * cols + col,
-                    span: 2,
-                };
             }
         }
         let mut next = 0u32;
-        for (i, (frames, _)) in loaded.iter().enumerate() {
-            if span_of(&frames[0]) == 1 {
-                while used[next as usize] {
-                    next += 1;
+        for (i, l) in loaded.iter().enumerate() {
+            if span_of(&l.0[0]) == 1 {
+                for _ in 0..images_of(l) {
+                    while used[next as usize] {
+                        next += 1;
+                    }
+                    used[next as usize] = true;
+                    cells[i].push(next);
                 }
-                used[next as usize] = true;
-                rects[i] = SpriteRect {
-                    cell: next,
-                    span: 1,
-                };
             }
         }
+        let rects: Vec<SpriteRect> = loaded
+            .iter()
+            .zip(&cells)
+            .map(|(l, c)| SpriteRect {
+                cell: c[0],
+                span: span_of(&l.0[0]),
+            })
+            .collect();
         let rows = used
             .iter()
             .rposition(|&u| u)
@@ -146,31 +175,38 @@ impl Atlas {
             .collect();
         let mut animations = Vec::new();
         for (i, (frames, meta)) in loaded.into_iter().enumerate() {
-            let images: Vec<Vec<Image>> = frames.iter().map(mip_levels).collect();
-            let (cx, cy) = (rects[i].cell % cols * CELL, rects[i].cell / cols * CELL);
+            let images = if meta.is_some() { frames.len() } else { 1 };
+            // The sprite's own cell holds the first frame shown; the others follow.
             let first = meta
                 .as_ref()
                 .and_then(|m| m.frames.first().map(|f| f.0))
                 .unwrap_or(0)
-                .min(images.len() - 1);
-            for (k, level) in levels.iter_mut().enumerate() {
-                blit(level, &images[first][k], cx >> k, cy >> k);
+                .min(images - 1);
+            let mut order = vec![first];
+            order.extend((0..images).filter(|&f| f != first));
+            let mut image_cells = vec![0; images];
+            for (slot, &f) in order.iter().enumerate() {
+                let c = cells[i][slot];
+                image_cells[f] = c;
+                let (cx, cy) = (c % cols * CELL, c / cols * CELL);
+                for (k, img) in mip_levels(&frames[f]).iter().enumerate() {
+                    blit(&mut levels[k], img, cx >> k, cy >> k);
+                }
             }
-            if let Some(m) = meta.filter(|_| images.len() > 1) {
+            if let Some(m) = meta.filter(|_| images > 1) {
                 let frames = if m.frames.is_empty() {
-                    (0..images.len()).map(|f| (f, m.frametime)).collect()
+                    (0..images).map(|f| (f, m.frametime)).collect()
                 } else {
                     m.frames
                 };
                 let frames: Vec<(usize, u32)> =
-                    frames.into_iter().filter(|f| f.0 < images.len()).collect();
+                    frames.into_iter().filter(|f| f.0 < images).collect();
                 if frames.len() > 1 {
                     animations.push(Animation {
-                        x: cx,
-                        y: cy,
+                        cell: rects[i].cell,
+                        image_cells,
                         frames,
                         interpolate: m.interpolate,
-                        images,
                         frame: 0,
                         sub: 0,
                     });
@@ -202,36 +238,32 @@ impl Animations {
     }
 
     /// Advance by one client tick (`TextureAtlas.cycleAnimationFrames`). Returns the sprites
-    /// whose pixels changed.
-    pub fn tick(&mut self) -> Vec<SpriteUpdate> {
+    /// whose picture changed and what they show now.
+    pub fn tick(&mut self) -> Vec<AnimationFrame> {
         let mut out = Vec::new();
         for a in &mut self.0 {
             a.sub += 1;
             let (index, time) = a.frames[a.frame];
-            let pixels = if a.sub >= time {
+            let shown = if a.sub >= time {
+                // A new frame, shown as it is.
                 a.frame = (a.frame + 1) % a.frames.len();
                 a.sub = 0;
                 let next = a.frames[a.frame].0;
-                (index != next).then(|| a.images[next].clone())
+                (index != next).then_some((next, next, 0.0))
             } else if a.interpolate {
-                // InterpolationData: blend towards the next frame by how far into this one we are.
+                // InterpolationData: towards the next frame by how far into this one we are
+                // (vanilla's weight of this frame is 1 - sub / time).
                 let next = a.frames[(a.frame + 1) % a.frames.len()].0;
-                let d = 1.0 - a.sub as f64 / time as f64;
-                (index != next).then(|| {
-                    a.images[index]
-                        .iter()
-                        .zip(&a.images[next])
-                        .map(|(p, q)| interpolate(p, q, d))
-                        .collect()
-                })
+                (index != next).then(|| (index, next, a.sub as f64 / time as f64))
             } else {
                 None
             };
-            if let Some(levels) = pixels {
-                out.push(SpriteUpdate {
-                    x: a.x,
-                    y: a.y,
-                    levels,
+            if let Some((x, y, w)) = shown {
+                out.push(AnimationFrame {
+                    cell: a.cell,
+                    a: a.image_cells[x],
+                    b: a.image_cells[y],
+                    blend: (w * 255.0).round() as u8,
                 });
             }
         }
@@ -429,21 +461,6 @@ fn alpha_blend(c: [[u8; 4]; 4], transparent: bool) -> [u8; 4] {
     }
 }
 
-/// `InterpolationData.mix` per colour channel; alpha comes from the current frame.
-fn interpolate(a: &Image, b: &Image, d: f64) -> Image {
-    let mut out = a.clone();
-    for (o, (p, q)) in out
-        .rgba
-        .chunks_mut(4)
-        .zip(a.rgba.chunks(4).zip(b.rgba.chunks(4)))
-    {
-        for k in 0..3 {
-            o[k] = (d * p[k] as f64 + (1.0 - d) * q[k] as f64) as i32 as u8;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,8 +525,45 @@ mod tests {
     }
 
     #[test]
-    fn interpolation_blends_towards_the_next_frame() {
-        let (a, b) = (solid(1, 1, [100, 0, 0, 255]), solid(1, 1, [200, 0, 0, 128]));
-        assert_eq!(interpolate(&a, &b, 0.75).pixel(0, 0), [125, 0, 0, 255]);
+    fn interpolated_animation_blends_then_steps() {
+        // Two frames of 2 ticks each, frame images in cells 5 and 6.
+        let mut a = Animations(vec![Animation {
+            cell: 5,
+            image_cells: vec![5, 6],
+            frames: vec![(0, 2), (1, 2)],
+            interpolate: true,
+            frame: 0,
+            sub: 0,
+        }]);
+        // Halfway through frame 0: blended halfway towards frame 1.
+        assert_eq!(
+            a.tick(),
+            vec![AnimationFrame {
+                cell: 5,
+                a: 5,
+                b: 6,
+                blend: 128
+            }]
+        );
+        // Then frame 1 as it is, and so on round the loop.
+        assert_eq!(
+            a.tick(),
+            vec![AnimationFrame {
+                cell: 5,
+                a: 6,
+                b: 6,
+                blend: 0
+            }]
+        );
+        assert_eq!(
+            a.tick(),
+            vec![AnimationFrame {
+                cell: 5,
+                a: 6,
+                b: 5,
+                blend: 128
+            }]
+        );
+        assert_eq!(a.tick()[0].packed(), 5 | 5 << 12);
     }
 }

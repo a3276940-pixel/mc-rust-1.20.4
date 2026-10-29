@@ -29,6 +29,7 @@ impl WorldShape {
     }
 }
 
+#[derive(Clone)]
 pub struct Section {
     /// Non-air block count as reported by the server.
     pub block_count: i16,
@@ -49,6 +50,7 @@ pub struct BlockEntity {
     pub data: Option<Nbt>,
 }
 
+#[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
     pub z: i32,
@@ -109,7 +111,17 @@ impl LightData {
 
     /// Apply to per-section light vectors of length `n` (sections + 2).
     #[allow(clippy::vec_box)]
+    /// Whether this update sets or clears light entry `i` (sky or block).
+    pub fn touches(&self, i: usize) -> bool {
+        bit(&self.sky_mask, i)
+            || bit(&self.empty_sky_mask, i)
+            || bit(&self.block_mask, i)
+            || bit(&self.empty_block_mask, i)
+    }
+
     pub fn apply(self, sky: &mut [LightArray], block: &mut [LightArray]) -> Result<()> {
+        // The boxes move into the per-section slots as they are.
+        #[allow(clippy::vec_box)]
         fn one(
             mask: &[u64],
             empty: &[u64],

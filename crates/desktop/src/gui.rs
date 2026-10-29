@@ -237,13 +237,16 @@ fn screenshot(args: &Args, assets: Arc<Assets>, platform: Arc<dyn Platform>, out
             view_formats: &[],
         });
     let view = target.create_view(&Default::default());
-    let mut frame_times = Vec::new();
+    // Per frame: total, then app update, render encoding/submission and waiting for the GPU.
+    let mut frame_times: Vec<[Duration; 4]> = Vec::new();
     let mut step_frame = |app: &mut App, renderer: &mut Renderer| {
         let t = Instant::now();
         let list = app.frame(renderer, w, h);
+        let t1 = Instant::now();
         renderer.render(&list, &view, w, h);
+        let t2 = Instant::now();
         renderer.gpu.device.poll(wgpu::Maintain::Wait);
-        frame_times.push(t.elapsed());
+        frame_times.push([t.elapsed(), t1 - t, t2 - t1, t2.elapsed()]);
     };
     // First frame establishes the GUI size for hit-testing.
     step_frame(&mut app, &mut renderer);
@@ -258,20 +261,24 @@ fn screenshot(args: &Args, assets: Arc<Assets>, platform: Arc<dyn Platform>, out
             std::thread::sleep(Duration::from_millis(16));
         }
     }
-    let tail: Vec<f64> = frame_times
+    let tail: Vec<[f64; 4]> = frame_times
         .iter()
         .rev()
         .take(60)
-        .map(|d| d.as_secs_f64() * 1000.0)
+        .map(|d| d.map(|d| d.as_secs_f64() * 1000.0))
         .collect();
     if !tail.is_empty() {
-        let avg = tail.iter().sum::<f64>() / tail.len() as f64;
-        let max = tail.iter().cloned().fold(0.0, f64::max);
+        let avg = |k: usize| tail.iter().map(|t| t[k]).sum::<f64>() / tail.len() as f64;
+        let max = tail.iter().map(|t| t[0]).fold(0.0, f64::max);
         platform.log(
             Level::Info,
             &format!(
-                "last {} frames: avg {avg:.2} ms, max {max:.2} ms (CPU+GPU, synchronous)",
-                tail.len()
+                "last {} frames: avg {:.2} ms, max {max:.2} ms (CPU+GPU, synchronous; app {:.2}, encode {:.2}, GPU wait {:.2})",
+                tail.len(),
+                avg(0),
+                avg(1),
+                avg(2),
+                avg(3)
             ),
         );
     }

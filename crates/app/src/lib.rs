@@ -631,10 +631,8 @@ impl App {
         self.poll_pings(renderer);
         self.poll_game(renderer);
         if let Some(g) = &mut self.game {
-            // At most a few animation steps per frame, like a client that skips ticks.
-            for _ in 0..g.pending_ticks.min(4) {
-                self.view.tick_animations(renderer);
-            }
+            // Textures animate once per client tick (TextureManager.tick); upload once per frame.
+            self.view.tick_animations(renderer, g.pending_ticks);
             g.pending_ticks = 0;
         }
         self.touch.set_layout(self.gui_w, self.gui_h);
@@ -735,7 +733,7 @@ impl App {
                         frame.lightmap.as_deref().unwrap_or(&[]),
                         eye,
                         k as f32,
-                        self.render_distance as f64 * 16.0,
+                        &frame.view_proj,
                         |texture, verts| {
                             // SAFETY: EntityVertex is #[repr(C)] f32/u8 arrays (24 bytes) without padding.
                             let bytes = unsafe {

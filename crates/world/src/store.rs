@@ -3,7 +3,8 @@
 use crate::chunk::{Chunk, LightData, WorldShape};
 use crate::registry::BlockState;
 use mc_protocol::codec::{BlockPos, Reader, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Width of the border around a meshing neighbourhood. Smooth lighting looks two blocks out
 /// from a face (the block in front of a corner neighbour).
@@ -28,11 +29,15 @@ pub struct Neighborhood {
 
 pub struct World {
     pub shape: WorldShape,
-    chunks: HashMap<(i32, i32), Chunk>,
+    /// Shared so meshing threads can read a snapshot while the client keeps updating; a
+    /// chunk being meshed is copied on its next change.
+    chunks: HashMap<(i32, i32), Arc<Chunk>>,
     center: (i32, i32),
     view_distance: i32,
     /// Chunks that changed since the last `take_dirty` (to remesh).
     dirty: Vec<(i32, i32)>,
+    /// Sections changed by block or light updates since the last `take_dirty_sections`.
+    dirty_sections: HashSet<(i32, i32, i32)>,
     /// Chunks dropped since the last `take_removed` (to free their meshes).
     removed: Vec<(i32, i32)>,
 }
@@ -45,6 +50,7 @@ impl World {
             center: (0, 0),
             view_distance,
             dirty: Vec::new(),
+            dirty_sections: HashSet::new(),
             removed: Vec::new(),
         }
     }
@@ -55,6 +61,7 @@ impl World {
         self.removed.extend(self.chunks.keys().copied());
         self.chunks.clear();
         self.dirty.clear();
+        self.dirty_sections.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -66,18 +73,18 @@ impl World {
     }
 
     pub fn chunk(&self, x: i32, z: i32) -> Option<&Chunk> {
-        self.chunks.get(&(x, z))
+        self.chunks.get(&(x, z)).map(|c| &**c)
     }
 
     pub fn chunks(&self) -> impl Iterator<Item = &Chunk> {
-        self.chunks.values()
+        self.chunks.values().map(|c| &**c)
     }
 
     /// Parse and store a Chunk Data packet body. Returns its coordinates.
     pub fn load_chunk(&mut self, body: &[u8]) -> Result<(i32, i32)> {
         let c = Chunk::parse(body, self.shape)?;
         let key = (c.x, c.z);
-        self.chunks.insert(key, c);
+        self.chunks.insert(key, Arc::new(c));
         self.mark(key);
         Ok(key)
     }
@@ -123,56 +130,49 @@ impl World {
         std::mem::take(&mut self.dirty)
     }
 
+    /// Sections to remesh after block and light changes (chunks loaded since are in
+    /// `take_dirty` instead).
+    pub fn take_dirty_sections(&mut self) -> Vec<(i32, i32, i32)> {
+        self.dirty_sections.drain().collect()
+    }
+
+    /// A block changed: every section within two blocks of it is meshed differently (faces,
+    /// and the smooth lighting that looks two blocks out).
+    fn mark_block(&mut self, x: i32, y: i32, z: i32) {
+        for sx in (x - 2) >> 4..=(x + 2) >> 4 {
+            for sy in (y - 2) >> 4..=(y + 2) >> 4 {
+                for sz in (z - 2) >> 4..=(z + 2) >> 4 {
+                    self.dirty_sections.insert((sx, sy, sz));
+                }
+            }
+        }
+    }
+
     pub fn take_removed(&mut self) -> Vec<(i32, i32)> {
         std::mem::take(&mut self.removed)
     }
 
-    /// Section `sy` (absolute section y, i.e. block y >> 4) of chunk (cx, cz) plus a one-block
-    /// border from neighbouring sections and chunks, for meshing. `None` if the chunk is absent.
-    pub fn neighborhood(&self, cx: i32, sy: i32, cz: i32) -> Option<Neighborhood> {
+    /// The chunk and its eight neighbours as they are now, for meshing on another thread.
+    /// `None` if the chunk is absent.
+    pub fn area(&self, cx: i32, cz: i32) -> Option<ChunkArea> {
         self.chunks.get(&(cx, cz))?;
-        let mut n = Neighborhood {
-            blocks: vec![0; N3],
-            sky: vec![0; N3],
-            block_light: vec![0; N3],
-            biomes: vec![u32::MAX; BQ * BQ * BQ],
-        };
-        let near: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
-            std::array::from_fn(|dx| self.chunks.get(&(cx + dx as i32 - 1, cz + dz as i32 - 1)))
-        });
-        let y0 = sy * 16;
-        let b = BORDER as i32;
-        for ly in 0..N {
-            let y = y0 + ly as i32 - b;
-            for lz in 0..N {
-                let wz = lz as i32 - b;
-                let (dz, z) = (((wz >> 4) + 1) as usize, (wz & 15) as usize);
-                for lx in 0..N {
-                    let wx = lx as i32 - b;
-                    let (dx, x) = (((wx >> 4) + 1) as usize, (wx & 15) as usize);
-                    let i = (ly * N + lz) * N + lx;
-                    match near[dz][dx] {
-                        Some(c) => {
-                            n.blocks[i] = c.block(x, y, z).0;
-                            n.sky[i] = c.sky_light(x, y, z);
-                            n.block_light[i] = c.block_light(x, y, z);
-                        }
-                        // Missing neighbours: air in full daylight, so border faces are drawn and lit.
-                        None => n.sky[i] = 15,
-                    }
-                }
-            }
-        }
-        let (qx0, qy0, qz0) = (cx * 4 - 1, sy * 4 - 1, cz * 4 - 1);
-        for qy in 0..BQ {
-            for qz in 0..BQ {
-                for qx in 0..BQ {
-                    n.biomes[(qy * BQ + qz) * BQ + qx] =
-                        self.noise_biome(qx0 + qx as i32, qy0 + qy as i32, qz0 + qz as i32);
-                }
-            }
-        }
-        Some(n)
+        Some(ChunkArea {
+            shape: self.shape,
+            center: (cx, cz),
+            chunks: std::array::from_fn(|dz| {
+                std::array::from_fn(|dx| {
+                    self.chunks
+                        .get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))
+                        .cloned()
+                })
+            }),
+        })
+    }
+
+    /// Section `sy` (absolute section y, i.e. block y >> 4) of chunk (cx, cz) with its border,
+    /// for meshing. `None` if the chunk is absent.
+    pub fn neighborhood(&self, cx: i32, sy: i32, cz: i32) -> Option<Neighborhood> {
+        Some(self.area(cx, cz)?.neighborhood(sy))
     }
 
     /// Biome id of a quart (4x4x4 cell), `ChunkAccess.getNoiseBiome`: y is clamped to the
@@ -207,8 +207,8 @@ impl World {
         let key = (x >> 4, z >> 4);
         match self.chunks.get_mut(&key) {
             Some(c) => {
-                c.set_block((x & 15) as usize, y, (z & 15) as usize, state);
-                self.mark(key);
+                Arc::make_mut(c).set_block((x & 15) as usize, y, (z & 15) as usize, state);
+                self.mark_block(x, y, z);
                 true
             }
             None => false,
@@ -259,15 +259,93 @@ impl World {
         let light = LightData::read(&mut r)?;
         r.expect_end("update light")?;
         if let Some(c) = self.chunks.get_mut(&(x, z)) {
+            // Light entry i covers section min - 1 + i. A changed section and every section
+            // around it (which read its light for their borders) are remeshed.
+            let first = (self.shape.min_y >> 4) - 1;
+            let changed: Vec<i32> = (0..c.sky_light.len())
+                .filter(|&i| light.touches(i))
+                .map(|i| first + i as i32)
+                .collect();
+            let c = Arc::make_mut(c);
             light.apply(&mut c.sky_light, &mut c.block_light)?;
-            self.mark((x, z));
+            for sy in changed {
+                for dx in -1..=1 {
+                    for dz in -1..=1 {
+                        for dy in -1..=1 {
+                            self.dirty_sections.insert((x + dx, sy + dy, z + dz));
+                        }
+                    }
+                }
+            }
         }
         Ok((x, z))
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.chunks.values().map(Chunk::heap_bytes).sum::<usize>()
+        self.chunks.values().map(|c| c.heap_bytes()).sum::<usize>()
             + self.chunks.capacity() * (std::mem::size_of::<Chunk>() + 8)
+    }
+}
+
+/// A chunk and its eight neighbours (absent ones `None`), shared with meshing threads.
+pub struct ChunkArea {
+    shape: WorldShape,
+    center: (i32, i32),
+    /// Indexed `[dz + 1][dx + 1]`.
+    chunks: [[Option<Arc<Chunk>>; 3]; 3],
+}
+
+impl ChunkArea {
+    /// Section `sy` of the centre chunk plus its border from neighbouring sections and chunks.
+    pub fn neighborhood(&self, sy: i32) -> Neighborhood {
+        let mut n = Neighborhood {
+            blocks: vec![0; N3],
+            sky: vec![0; N3],
+            block_light: vec![0; N3],
+            biomes: vec![u32::MAX; BQ * BQ * BQ],
+        };
+        let y0 = sy * 16;
+        let b = BORDER as i32;
+        for ly in 0..N {
+            let y = y0 + ly as i32 - b;
+            for lz in 0..N {
+                let wz = lz as i32 - b;
+                let (dz, z) = (((wz >> 4) + 1) as usize, (wz & 15) as usize);
+                for lx in 0..N {
+                    let wx = lx as i32 - b;
+                    let (dx, x) = (((wx >> 4) + 1) as usize, (wx & 15) as usize);
+                    let i = (ly * N + lz) * N + lx;
+                    match &self.chunks[dz][dx] {
+                        Some(c) => {
+                            n.blocks[i] = c.block(x, y, z).0;
+                            n.sky[i] = c.sky_light(x, y, z);
+                            n.block_light[i] = c.block_light(x, y, z);
+                        }
+                        // Missing neighbours: air in full daylight, so border faces are drawn and lit.
+                        None => n.sky[i] = 15,
+                    }
+                }
+            }
+        }
+        let (cx, cz) = self.center;
+        let (qx0, qy0, qz0) = (cx * 4 - 1, sy * 4 - 1, cz * 4 - 1);
+        let lo = self.shape.min_y >> 2;
+        let hi = lo + (self.shape.height >> 2) - 1;
+        for qy in 0..BQ {
+            for qz in 0..BQ {
+                for qx in 0..BQ {
+                    let (x, z) = (qx0 + qx as i32, qz0 + qz as i32);
+                    let chunk =
+                        &self.chunks[((z >> 2) - cz + 1) as usize][((x >> 2) - cx + 1) as usize];
+                    // ChunkAccess.getNoiseBiome clamps y to the dimension.
+                    let y = (qy0 + qy as i32).clamp(lo, hi) * 4;
+                    n.biomes[(qy * BQ + qz) * BQ + qx] = chunk.as_ref().map_or(u32::MAX, |c| {
+                        c.biome(((x & 3) * 4) as usize, y, ((z & 3) * 4) as usize)
+                    });
+                }
+            }
+        }
+        n
     }
 }
 
@@ -335,7 +413,14 @@ mod tests {
         .varint(diamond.0 as i32);
         w.apply_block_update(&b.buf).unwrap();
         assert_eq!(w.block(81, 200, -31), diamond);
-        assert_eq!(w.take_dirty(), vec![(5, -2)]);
+        // Only the sections within two blocks of the change remesh, not whole chunks.
+        assert!(w.take_dirty().is_empty());
+        let mut dirty = w.take_dirty_sections();
+        dirty.sort();
+        assert_eq!(
+            dirty,
+            vec![(4, 12, -3), (4, 12, -2), (5, 12, -3), (5, 12, -2)]
+        );
 
         // Section (5, 12, -2) = blocks y 192..207; set two blocks, one back to air.
         let sp: i64 = ((5i64 & 0x3F_FFFF) << 42) | ((-2i64 & 0x3F_FFFF) << 20) | (12 & 0xF_FFFF);

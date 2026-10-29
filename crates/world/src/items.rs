@@ -1,6 +1,8 @@
 //! The 1.20.4 item and entity type registries (names by network id), generated from the data
 //! generator report by `examples/gen_names.rs`.
 
+#[path = "entity_sizes_generated.rs"]
+mod entity_sizes;
 #[path = "entity_types_generated.rs"]
 mod entity_types;
 #[path = "items_generated.rs"]
@@ -26,9 +28,31 @@ pub fn entity_type_name(id: i32) -> Option<&'static str> {
         .copied()
 }
 
+/// An entity type's (width, height) in blocks (`EntityType.getDimensions`).
+pub fn entity_size(name: &str) -> Option<(f32, f32)> {
+    entity_sizes::ENTITY_SIZES
+        .iter()
+        .find(|e| e.0 == name)
+        .map(|e| (e.1, e.2))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entity_sizes() {
+        assert_eq!(entity_size("cow"), Some((0.9, 1.4)));
+        assert_eq!(entity_size("player"), Some((0.6, 1.8)));
+        assert_eq!(entity_size("boat"), Some((1.375, 0.5625)));
+        // Every registered entity type has a size.
+        for id in 0.. {
+            let Some(name) = entity_type_name(id) else {
+                break;
+            };
+            assert!(entity_size(name).is_some(), "{name}");
+        }
+    }
 
     #[test]
     fn known_ids() {

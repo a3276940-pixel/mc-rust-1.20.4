@@ -138,23 +138,40 @@ impl Entities {
         }
     }
 
-    /// Triangles for every drawable entity near the camera, grouped by texture path.
-    /// `lightmap` is this frame's 16x16 RGBA lightmap.
+    /// Triangles for every entity vanilla would draw this frame, grouped by texture path.
+    /// `lightmap` is this frame's 16x16 RGBA lightmap; `view_proj` the camera-relative
+    /// view-projection, for frustum culling.
     pub fn draw(
         &self,
         world: &World,
         lightmap: &[u8],
         camera: [f64; 3],
         partial: f32,
-        max_dist: f64,
+        view_proj: &[[f32; 4]; 4],
         mut out: impl FnMut(&str, &[EntityVertex]),
     ) {
+        let planes = frustum_planes(view_proj);
         let mut verts = Vec::new();
         for e in self.map.values() {
             let p: [f64; 3] =
                 std::array::from_fn(|a| e.old_pos[a] + (e.pos[a] - e.old_pos[a]) * partial as f64);
             let rel = [p[0] - camera[0], p[1] - camera[1], p[2] - camera[2]];
-            if rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] > max_dist * max_dist {
+            let (w, h) = mc_world::items::entity_size(e.kind).unwrap_or((0.6, 1.8));
+            // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's average side
+            // (entity distance scaling 100%), measured from the feet.
+            let reach = (w as f64 * 2.0 + h as f64) / 3.0 * 64.0;
+            if rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] >= reach * reach {
+                continue;
+            }
+            // EntityRenderer.shouldRender: the bounding box grown by 0.5 must touch the frustum.
+            let r = w / 2.0 + 0.5;
+            let lo = [rel[0] as f32 - r, rel[1] as f32 - 0.5, rel[2] as f32 - r];
+            let hi = [
+                rel[0] as f32 + r,
+                rel[1] as f32 + h + 0.5,
+                rel[2] as f32 + r,
+            ];
+            if !aabb_visible(&planes, lo, hi) {
                 continue;
             }
             let (model, texture) = if e.kind == "player" {
@@ -245,7 +262,7 @@ impl Entity {
     }
 }
 
-/// Eye height for common entity types (`EntityDimensions.height * 0.85` unless overridden).
+/// Eye height: vanilla's overrides for common types, else `EntityDimensions.height * 0.85`.
 fn eye_height(kind: &str) -> f32 {
     match kind {
         "player" => 1.62,
@@ -265,7 +282,7 @@ fn eye_height(kind: &str) -> f32 {
         "cat" | "ocelot" => 0.595,
         "horse" | "donkey" | "mule" => 1.52,
         "armor_stand" => 1.7775,
-        _ => 1.0,
+        _ => mc_world::items::entity_size(kind).map_or(1.62, |s| s.1 * 0.85),
     }
 }
 
@@ -317,4 +334,21 @@ fn light_at(world: &World, lightmap: &[u8], feet: [f64; 3], eye_height: f32) -> 
         mix(texel(s1, b0), texel(s1, b1), fb),
         fs,
     )
+}
+
+/// Frustum planes (a, b, c, d), inside where a*x + b*y + c*z + d >= 0, of a column-major
+/// view-projection (left, right, bottom, top, near).
+fn frustum_planes(m: &[[f32; 4]; 4]) -> [[f32; 4]; 5] {
+    let row = |r: usize| [m[0][r], m[1][r], m[2][r], m[3][r]];
+    let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+    let add = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] + b[i]);
+    let sub = |a: [f32; 4], b: [f32; 4]| std::array::from_fn(|i| a[i] - b[i]);
+    [add(r3, r0), sub(r3, r0), add(r3, r1), sub(r3, r1), r2]
+}
+
+fn aabb_visible(planes: &[[f32; 4]; 5], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    planes.iter().all(|p| {
+        let c: [f32; 3] = std::array::from_fn(|a| if p[a] >= 0.0 { hi[a] } else { lo[a] });
+        p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3] >= 0.0
+    })
 }

@@ -66,6 +66,8 @@ pub struct SectionMesh {
     pub key: (i32, i32, i32),
     pub faces: [Vec<FaceQuad>; FACE_LAYERS],
     pub quads: [Vec<QuadVertex>; QUAD_LAYERS],
+    /// Which faces see each other through the section (see [`visibility`]).
+    pub visibility: u64,
 }
 
 impl SectionMesh {
@@ -1026,11 +1028,95 @@ pub fn mesh_section(
     for (faces, late) in m.faces.iter_mut().zip(&mut m.late_faces) {
         faces.append(late);
     }
+    let visibility = visibility(|x, y, z| {
+        m.state([x, y, z])
+            .has_render_flag(render_flags::SOLID_RENDER)
+    });
     SectionMesh {
         key,
         faces: m.faces,
         quads: m.quads,
+        visibility,
     }
+}
+
+/// All faces see each other (an empty section).
+pub const ALL_VISIBLE: u64 = (1 << 36) - 1;
+
+/// `VisGraph.resolve`: which pairs of the section's faces are connected through blocks that
+/// don't render solid. Bit `a * 6 + b` for faces `a` and `b` ([`Dir`] order). Sections with
+/// fewer than 256 solid blocks count as open everywhere, as in vanilla.
+pub fn visibility(solid: impl Fn(i32, i32, i32) -> bool) -> u64 {
+    // VisGraph index: x | z << 4 | y << 8.
+    let mut filled = vec![false; 4096];
+    let mut opaque = 0;
+    for i in 0..4096 {
+        if solid(i & 15, i >> 8, (i >> 4) & 15) {
+            filled[i as usize] = true;
+            opaque += 1;
+        }
+    }
+    if opaque < 256 {
+        return ALL_VISIBLE;
+    }
+    if opaque == 4096 {
+        return 0;
+    }
+    let mut vis = 0u64;
+    let mut queue = std::collections::VecDeque::new();
+    for i in 0..4096i32 {
+        let (x, y, z) = (i & 15, i >> 8, (i >> 4) & 15);
+        let edge = x == 0 || x == 15 || y == 0 || y == 15 || z == 0 || z == 15;
+        if !edge || filled[i as usize] {
+            continue;
+        }
+        // floodFill: the faces this open region touches all see each other.
+        let mut faces = 0u8;
+        filled[i as usize] = true;
+        queue.push_back(i);
+        while let Some(j) = queue.pop_front() {
+            let (x, y, z) = (j & 15, j >> 8, (j >> 4) & 15);
+            faces |= match x {
+                0 => 1 << Dir::West as u8,
+                15 => 1 << Dir::East as u8,
+                _ => 0,
+            } | match y {
+                0 => 1 << Dir::Down as u8,
+                15 => 1 << Dir::Up as u8,
+                _ => 0,
+            } | match z {
+                0 => 1 << Dir::North as u8,
+                15 => 1 << Dir::South as u8,
+                _ => 0,
+            };
+            for (dx, dy, dz) in [
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+                (-1, 0, 0),
+                (1, 0, 0),
+            ] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if !(0..16).contains(&nx) || !(0..16).contains(&ny) || !(0..16).contains(&nz) {
+                    continue;
+                }
+                let k = nx | nz << 4 | ny << 8;
+                if !filled[k as usize] {
+                    filled[k as usize] = true;
+                    queue.push_back(k);
+                }
+            }
+        }
+        for a in 0..6 {
+            for b in 0..6 {
+                if faces >> a & 1 != 0 && faces >> b & 1 != 0 {
+                    vis |= 1 << (a * 6 + b);
+                }
+            }
+        }
+    }
+    vis
 }
 
 /// `LiquidBlockRenderer`.
@@ -1411,6 +1497,30 @@ mod tests {
             }
             assert_eq!(q, zoomed_quart(0, x, y, z));
         }
+    }
+
+    #[test]
+    fn section_visibility() {
+        let see = |v: u64, a: Dir, b: Dir| v >> (a as u64 * 6 + b as u64) & 1 != 0;
+        // Nearly empty and completely solid sections.
+        assert_eq!(visibility(|_, _, _| false), ALL_VISIBLE);
+        assert_eq!(visibility(|_, _, _| true), 0);
+        // A solid floor at y = 8: the top and bottom are cut apart, the sides still connect
+        // through the open rows above and below it.
+        let v = visibility(|_, y, _| y == 8);
+        assert!(!see(v, Dir::Up, Dir::Down));
+        assert!(
+            see(v, Dir::Up, Dir::North)
+                && see(v, Dir::Down, Dir::East)
+                && see(v, Dir::West, Dir::East)
+        );
+        // A solid section with a vertical shaft: only up and down see each other.
+        let v = visibility(|x, _, z| !(x == 7 && z == 7));
+        assert!(
+            see(v, Dir::Up, Dir::Down)
+                && !see(v, Dir::Up, Dir::North)
+                && !see(v, Dir::West, Dir::East)
+        );
     }
 
     #[test]

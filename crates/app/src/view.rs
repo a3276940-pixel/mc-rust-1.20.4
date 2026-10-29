@@ -12,8 +12,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Sections submitted per frame; bounds the main-thread cost of gathering neighbourhoods.
-const SUBMIT_BUDGET: usize = 48;
+/// Sections submitted per frame. Submitting is cheap (workers gather the neighbourhoods);
+/// this mostly keeps the job queue from running far ahead of the camera moving.
+const SUBMIT_BUDGET: usize = 384;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MeshStats {
@@ -28,6 +29,8 @@ pub struct WorldView {
     workers: MeshWorkers,
     generation: u64,
     pending: HashSet<(i32, i32)>,
+    /// Columns meshed at least once (later edits remesh single sections).
+    meshed: HashSet<(i32, i32)>,
     env: Arc<MeshEnv>,
     animations: Animations,
     pub stats: MeshStats,
@@ -79,26 +82,26 @@ impl WorldView {
             workers,
             generation: 0,
             pending: HashSet::new(),
+            meshed: HashSet::new(),
             env: Arc::new(MeshEnv::default()),
             animations,
             stats: MeshStats::default(),
         }
     }
 
-    /// Step animated textures by one client tick and upload the frames that changed.
-    pub fn tick_animations(&mut self, renderer: &mut Renderer) {
-        for u in self.animations.tick() {
-            for (k, img) in u.levels.iter().enumerate() {
-                renderer.update_atlas(
-                    k as u32,
-                    u.x >> k,
-                    u.y >> k,
-                    img.width,
-                    img.height,
-                    &img.rgba,
-                );
+    /// Step animated textures by `ticks` client ticks and tell the renderer which frame each
+    /// changed sprite shows now.
+    pub fn tick_animations(&mut self, renderer: &mut Renderer, ticks: u32) {
+        let mut frames: Vec<(u32, u32)> = Vec::new();
+        for _ in 0..ticks {
+            for f in self.animations.tick() {
+                match frames.iter_mut().find(|e| e.0 == f.cell) {
+                    Some(e) => e.1 = f.packed(),
+                    None => frames.push((f.cell, f.packed())),
+                }
             }
         }
+        renderer.set_animation_frames(&frames);
     }
 
     /// The hashed seed from Login/Respawn, for the biome zoom.
@@ -115,6 +118,7 @@ impl WorldView {
     pub fn reset(&mut self, renderer: &mut Renderer) {
         self.generation += 1;
         self.pending.clear();
+        self.meshed.clear();
         self.stats.in_flight = 0;
         renderer.clear_world();
     }
@@ -137,14 +141,64 @@ impl WorldView {
         for (x, z) in world.take_removed() {
             renderer.remove_chunk(x, z);
             self.pending.remove(&(x, z));
+            self.meshed.remove(&(x, z));
         }
         for (x, z) in world.take_dirty() {
-            // A chunk's border faces depend on its neighbours, so they remesh too.
-            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+            // A chunk's border (faces, and smooth lighting two blocks out, corners included)
+            // depends on all eight neighbours, so they remesh too.
+            for (dx, dz) in [
+                (0, 0),
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ] {
                 if world.chunk(x + dx, z + dz).is_some() {
                     self.pending.insert((x + dx, z + dz));
                 }
             }
+        }
+        // Edited sections of meshed columns go ahead of everything else.
+        let (min_sy, count) = (world.shape.min_y >> 4, world.shape.sections() as i32);
+        let mut areas: Vec<((i32, i32), Arc<mc_world::ChunkArea>)> = Vec::new();
+        for (x, sy, z) in world.take_dirty_sections() {
+            if !self.meshed.contains(&(x, z))
+                || self.pending.contains(&(x, z))
+                || !(min_sy..min_sy + count).contains(&sy)
+            {
+                continue;
+            }
+            let key = (x, sy, z);
+            if world.section_empty(x, sy, z) {
+                renderer.upload_section(&SectionUpload {
+                    key,
+                    faces: [&[]; 2],
+                    quads: [&[]; 3],
+                    visibility: mc_mesh::mesher::ALL_VISIBLE,
+                });
+                continue;
+            }
+            let area = match areas.iter().find(|a| a.0 == (x, z)) {
+                Some(a) => a.1.clone(),
+                None => {
+                    let Some(a) = world.area(x, z).map(Arc::new) else {
+                        continue;
+                    };
+                    areas.push(((x, z), a.clone()));
+                    a
+                }
+            };
+            self.workers.submit_urgent(MeshJob {
+                key,
+                area,
+                env: self.env.clone(),
+                generation: self.generation,
+            });
+            self.stats.in_flight += 1;
         }
         // Like vanilla, only mesh a chunk once all four neighbours are present.
         let mut ready: Vec<(i32, i32)> = self
@@ -158,29 +212,37 @@ impl WorldView {
             })
             .collect();
         ready.sort_by_key(|&(x, z)| (x - center.0).pow(2) + (z - center.1).pow(2));
-        let (min_sy, count) = (world.shape.min_y >> 4, world.shape.sections() as i32);
         let mut budget = SUBMIT_BUDGET;
         for (x, z) in ready {
             if budget == 0 {
                 break;
             }
             self.pending.remove(&(x, z));
+            self.meshed.insert((x, z));
+            renderer.column_ready(x, z, min_sy, count as usize);
+            let Some(area) = world.area(x, z).map(Arc::new) else {
+                continue;
+            };
             for sy in min_sy..min_sy + count {
                 let key = (x, sy, z);
                 if world.section_empty(x, sy, z) {
-                    renderer.remove_section(key);
+                    // Nothing to draw, and nothing in the way of the occlusion walk.
+                    renderer.upload_section(&SectionUpload {
+                        key,
+                        faces: [&[]; 2],
+                        quads: [&[]; 3],
+                        visibility: mc_mesh::mesher::ALL_VISIBLE,
+                    });
                     continue;
                 }
-                if let Some(n) = world.neighborhood(x, sy, z) {
-                    self.workers.submit(MeshJob {
-                        key,
-                        neighborhood: n,
-                        env: self.env.clone(),
-                        generation: self.generation,
-                    });
-                    self.stats.in_flight += 1;
-                    budget = budget.saturating_sub(1);
-                }
+                self.workers.submit(MeshJob {
+                    key,
+                    area: area.clone(),
+                    env: self.env.clone(),
+                    generation: self.generation,
+                });
+                self.stats.in_flight += 1;
+                budget = budget.saturating_sub(1);
             }
         }
         while let Ok(r) = self.workers.results.try_recv() {
@@ -195,6 +257,7 @@ impl WorldView {
                 key: r.mesh.key,
                 faces: [as_bytes(&f[0]), as_bytes(&f[1])],
                 quads: [as_bytes(&q[0]), as_bytes(&q[1]), as_bytes(&q[2])],
+                visibility: r.mesh.visibility,
             });
         }
         self.stats.pending_chunks = self.pending.len();
@@ -299,6 +362,7 @@ pub fn world_frame(
         fog_color: fog,
         fog_start: start,
         fog_end: end,
+        render_distance,
         lightmap: None,
         sky: None,
         clouds: None,

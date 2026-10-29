@@ -5,6 +5,7 @@
 //! renderer prefers non-sRGB surface formats.
 
 mod gui;
+mod occlusion;
 mod panorama;
 mod sky;
 mod world;
@@ -163,10 +164,11 @@ impl Renderer {
         ));
     }
 
-    /// Replace a rectangle of the block atlas at one mipmap level (animated sprites).
-    pub fn update_atlas(&mut self, level: u32, x: u32, y: u32, w: u32, h: u32, rgba: &[u8]) {
-        if let Some(world) = &self.world {
-            world.update_atlas(&self.gpu.queue, level, x, y, w, h, rgba);
+    /// Point animated atlas cells at their current frames (see
+    /// `WorldRenderer::set_animation_frames`).
+    pub fn set_animation_frames(&mut self, frames: &[(u32, u32)]) {
+        if let Some(world) = &mut self.world {
+            world.set_animation_frames(&self.gpu.queue, frames);
         }
     }
 
@@ -185,6 +187,13 @@ impl Renderer {
     pub fn remove_section(&mut self, key: (i32, i32, i32)) {
         if let Some(w) = &mut self.world {
             w.remove_section(key);
+        }
+    }
+
+    /// A chunk column was sent for meshing (see `WorldRenderer::column_ready`).
+    pub fn column_ready(&mut self, cx: i32, cz: i32, min_sy: i32, count: usize) {
+        if let Some(w) = &mut self.world {
+            w.column_ready(cx, cz, min_sy, count);
         }
     }
 

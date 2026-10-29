@@ -11,11 +11,12 @@ mod render_layers;
 use atlas::{Atlas, Layer};
 use mc_assets::{Assets, Image};
 use mc_world::registry::{self, BlockState};
-use mc_world::{BiomeClimate, Neighborhood};
+use mc_world::{BiomeClimate, ChunkArea};
 use mesher::{MeshEnv, SectionMesh};
 use models::{BakedState, Baker, Tint};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::collections::VecDeque;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub use mesher::{FaceQuad, QuadVertex};
@@ -137,10 +138,11 @@ impl BlockModels {
     }
 }
 
-/// A meshing request: section key, its neighbourhood, and the world facts meshing needs.
+/// A meshing request: section key, the chunks around it, and the world facts meshing needs.
 pub struct MeshJob {
     pub key: (i32, i32, i32),
-    pub neighborhood: Neighborhood,
+    /// Shared by every section of the column; the worker gathers the neighbourhood.
+    pub area: Arc<ChunkArea>,
     pub env: Arc<MeshEnv>,
     /// Bumped when the world resets, so stale results can be dropped.
     pub generation: u64,
@@ -152,31 +154,51 @@ pub struct MeshResult {
     pub time: Duration,
 }
 
+/// Jobs waiting for a meshing thread.
+#[derive(Default)]
+struct Queues {
+    /// Sections changed by block or light updates: meshed before anything else, so edits
+    /// near the player show up at once (vanilla rebuilds those synchronously).
+    urgent: VecDeque<MeshJob>,
+    normal: VecDeque<MeshJob>,
+    closed: bool,
+}
+
 /// A small pool of meshing threads.
 pub struct MeshWorkers {
-    jobs: Option<Sender<MeshJob>>,
+    queues: Arc<(Mutex<Queues>, Condvar)>,
     pub results: Receiver<MeshResult>,
     threads: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl MeshWorkers {
     pub fn new(models: Arc<BlockModels>, threads: usize) -> MeshWorkers {
-        let (job_tx, job_rx) = channel::<MeshJob>();
+        let queues = Arc::new((Mutex::new(Queues::default()), Condvar::new()));
         let (res_tx, res_rx) = channel();
-        let job_rx = Arc::new(Mutex::new(job_rx));
         let threads = (0..threads.max(1))
             .map(|i| {
-                let (rx, tx, models) = (job_rx.clone(), res_tx.clone(), models.clone());
+                let (queues, tx, models) = (queues.clone(), res_tx.clone(), models.clone());
                 std::thread::Builder::new()
                     .name(format!("mc-mesh-{i}"))
                     .spawn(move || loop {
-                        let job = match rx.lock().unwrap().recv() {
-                            Ok(j) => j,
-                            Err(_) => return,
+                        let job = {
+                            let (lock, ready) = &*queues;
+                            let mut q = lock.lock().unwrap();
+                            loop {
+                                if let Some(j) =
+                                    q.urgent.pop_front().or_else(|| q.normal.pop_front())
+                                {
+                                    break j;
+                                }
+                                if q.closed {
+                                    return;
+                                }
+                                q = ready.wait(q).unwrap();
+                            }
                         };
                         let t = Instant::now();
-                        let mesh =
-                            mesher::mesh_section(&models, &job.neighborhood, &job.env, job.key);
+                        let n = job.area.neighborhood(job.key.1);
+                        let mesh = mesher::mesh_section(&models, &n, &job.env, job.key);
                         if tx
                             .send(MeshResult {
                                 mesh,
@@ -192,22 +214,38 @@ impl MeshWorkers {
             })
             .collect();
         MeshWorkers {
-            jobs: Some(job_tx),
+            queues,
             results: res_rx,
             threads,
         }
     }
 
-    pub fn submit(&self, job: MeshJob) {
-        if let Some(tx) = &self.jobs {
-            let _ = tx.send(job);
+    fn push(&self, job: MeshJob, urgent: bool) {
+        let (lock, ready) = &*self.queues;
+        let mut q = lock.lock().unwrap();
+        if urgent {
+            q.urgent.push_back(job);
+        } else {
+            q.normal.push_back(job);
         }
+        ready.notify_one();
+    }
+
+    pub fn submit(&self, job: MeshJob) {
+        self.push(job, false);
+    }
+
+    /// Mesh this ahead of every normal job.
+    pub fn submit_urgent(&self, job: MeshJob) {
+        self.push(job, true);
     }
 }
 
 impl Drop for MeshWorkers {
     fn drop(&mut self) {
-        self.jobs = None;
+        let (lock, ready) = &*self.queues;
+        lock.lock().unwrap().closed = true;
+        ready.notify_all();
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
