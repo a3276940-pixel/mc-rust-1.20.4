@@ -18,7 +18,7 @@ pub mod widgets;
 use gfx::{Gfx, Sprite};
 use mc_assets::{Assets, Lang};
 use mc_client::{Account, Event, Session, SessionConfig, Translator};
-use mc_input::pojav::PojavControls;
+use mc_input::pojav::{Gamepad, PojavControls};
 pub use mc_input::GameKey;
 use mc_input::Keys;
 use mc_physics::{Outgoing, Player};
@@ -142,9 +142,12 @@ pub struct AppConfig {
     pub touch: bool,
     /// Physical pixels per point (UIKit's screen scale); 1 on the desktop.
     pub ui_scale: f32,
-    /// Where to download the files vanilla keeps outside the jar (panorama, sounds,
-    /// languages), if they should be downloaded.
+    /// Where to download the files vanilla keeps outside the jar (panorama, sounds),
+    /// if they should be downloaded.
     pub asset_downloads: Option<PathBuf>,
+    /// An existing Minecraft or PojavLauncher folder the user picked: its control layouts
+    /// and server list are used.
+    pub game_dir: Option<mc_assets::gamedir::GameDir>,
 }
 
 /// A connection and the world state it feeds.
@@ -321,6 +324,8 @@ pub struct App {
     keys: Keys,
     /// PojavLauncher's touch controls.
     pub(crate) controls: PojavControls,
+    /// A game controller, through Pojav's mapping.
+    pub(crate) gamepad: Gamepad,
     /// Tab: the player list is shown.
     pub(crate) player_list_held: bool,
     /// The keyboard was asked for with Pojav's keyboard button or gesture.
@@ -401,7 +406,26 @@ impl App {
             .get(seed % splashes.len().max(1))
             .cloned()
             .unwrap_or_default();
-        let servers = servers::load(&servers::servers_path(&cfg.data_dir));
+        let ours = servers::servers_path(&cfg.data_dir);
+        // The picked folder's server list, the first time (ours is kept separately after).
+        if let Some(theirs) = cfg.game_dir.as_ref().and_then(|g| g.servers.as_ref()) {
+            if !ours.exists() {
+                let copied = std::fs::create_dir_all(&cfg.data_dir)
+                    .and_then(|_| std::fs::copy(theirs, &ours));
+                platform.log(
+                    Level::Info,
+                    &format!("server list from {}: {copied:?}", theirs.display()),
+                );
+            }
+        }
+        let servers = servers::load(&ours);
+        let dirs = controls::controlmap_dirs(
+            &cfg.data_dir,
+            cfg.game_dir.as_ref().and_then(|g| g.controlmap.as_deref()),
+        );
+        let mut log = |m: String| platform.log(Level::Info, &m);
+        let layout = controls::load_layout(&dirs, &mut log);
+        let gamepad = controls::load_gamepad(&dirs, &mut log);
         let opts = load_options(&cfg.data_dir);
         let username = opts
             .iter()
@@ -469,7 +493,8 @@ impl App {
             render_distance,
             view,
             keys: Keys::default(),
-            controls: PojavControls::default(),
+            controls: PojavControls::new(layout),
+            gamepad,
             player_list_held: false,
             keyboard_forced: false,
             haptics: 0,

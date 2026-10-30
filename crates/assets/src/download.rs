@@ -2,8 +2,9 @@
 //! from Mojang's asset servers into an `assets/` folder laid out like `.minecraft/assets`,
 //! as every launcher does. Each object is checked against its SHA-1 before it is kept.
 //!
-//! Order: the asset index, then the panorama, the language files and `sounds.json`, then
-//! sounds, then everything else (music last, being the largest).
+//! Only what this client uses is fetched: the panorama, `sounds.json` and the sounds (music
+//! last, being the largest). Other languages, Realms art and the programmer-art pack are not.
+//! Objects already in the store (for example a PojavLauncher folder) are not fetched again.
 
 use mc_platform::{HttpClient, HttpRequest};
 use mc_protocol::crypto::digest::Sha1;
@@ -118,18 +119,20 @@ fn index(root: &Path, http: &dyn HttpClient) -> Result<Json, String> {
     Json::parse(&String::from_utf8_lossy(&body)).map_err(|e| format!("asset index: {e:?}"))
 }
 
-/// Download priority: lower first.
-fn priority(name: &str) -> u8 {
+/// Download priority, lower first; `None` for files this client never reads.
+fn priority(name: &str) -> Option<u8> {
     if name.starts_with("minecraft/textures/gui/title/background/") {
-        0
-    } else if name.starts_with("minecraft/lang/") || name == "minecraft/sounds.json" {
-        1
+        Some(0)
+    } else if name == "minecraft/sounds.json" {
+        Some(1)
     } else if name.starts_with("minecraft/sounds/music/")
         || name.starts_with("minecraft/sounds/records/")
     {
-        3
+        Some(3)
+    } else if name.starts_with("minecraft/sounds/") {
+        Some(2)
     } else {
-        2
+        None
     }
 }
 
@@ -148,7 +151,7 @@ fn run(root: &Path, http: &dyn HttpClient, p: &Progress) -> Result<(), String> {
         .filter_map(|(name, v)| {
             let hash = v.get("hash")?.as_str()?.to_owned();
             let size = v.get("size").and_then(Json::as_f64).unwrap_or(0.0) as u64;
-            Some((priority(name), name.clone(), hash, size))
+            Some((priority(name)?, name.clone(), hash, size))
         })
         .collect();
     todo.sort();
@@ -212,14 +215,16 @@ mod tests {
             "minecraft/sounds/music/game/calm1.ogg",
             "minecraft/sounds/mob/cow/say1.ogg",
             "minecraft/textures/gui/title/background/panorama_0.png",
-            "minecraft/lang/de_de.json",
         ];
         v.sort_by_key(|n| priority(n));
         assert_eq!(
             v[0],
             "minecraft/textures/gui/title/background/panorama_0.png"
         );
-        assert_eq!(v[3], "minecraft/sounds/music/game/calm1.ogg");
+        assert_eq!(v[2], "minecraft/sounds/music/game/calm1.ogg");
+        // Files this client never reads are skipped.
+        assert_eq!(priority("minecraft/lang/de_de.json"), None);
+        assert_eq!(priority("realms/textures/x.png"), None);
         assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
 }

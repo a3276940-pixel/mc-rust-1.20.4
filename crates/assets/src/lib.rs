@@ -5,6 +5,7 @@
 
 pub mod download;
 pub mod font;
+pub mod gamedir;
 pub mod lang;
 pub mod png;
 pub mod zip;

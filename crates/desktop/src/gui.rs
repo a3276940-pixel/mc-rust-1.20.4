@@ -94,6 +94,9 @@ struct Args {
     /// Emulate a touch screen: PojavLauncher's controls, the mouse acting as one finger.
     touch: bool,
     ui_scale: f32,
+    /// --game-dir: an existing Minecraft or PojavLauncher folder to take the jar, assets,
+    /// control layouts and server list from.
+    game_dir: Option<mc_assets::gamedir::GameDir>,
 }
 
 fn parse_args() -> Args {
@@ -108,6 +111,7 @@ fn parse_args() -> Args {
         script: String::new(),
         touch: false,
         ui_scale: 1.0,
+        game_dir: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut it = args.into_iter();
@@ -132,6 +136,17 @@ fn parse_args() -> Args {
             }
             "--script" => a.script = v(),
             "--touch" => a.touch = true,
+            "--game-dir" => {
+                let g = mc_assets::gamedir::scan(std::path::Path::new(&v()));
+                eprintln!("{}", g.summary());
+                if let Some(j) = &g.jar {
+                    a.jar = Some(j.clone());
+                }
+                if let Some(d) = &g.assets {
+                    a.assets = Some(d.clone());
+                }
+                a.game_dir = Some(g);
+            }
             "--ui-scale" => a.ui_scale = v().parse().unwrap_or_else(|_| fail("bad --ui-scale")),
             _ => fail(&format!("unknown argument {k}")),
         }
@@ -166,9 +181,13 @@ fn open_assets(a: &Args) -> Assets {
     Assets::open(&jar, dir.as_deref()).unwrap_or_else(|e| fail(&e))
 }
 
-/// Without a `.minecraft/assets` folder, download one into the data folder like a launcher.
+/// Download what is missing into the picked folder's assets, or (without a `.minecraft/assets`
+/// folder) into the data folder like a launcher.
 fn asset_downloads(a: &Args) -> Option<PathBuf> {
-    a.assets.is_none().then(|| a.data.join("assets"))
+    match a.game_dir.as_ref().and_then(|g| g.assets.clone()) {
+        Some(d) => Some(d),
+        None => a.assets.is_none().then(|| a.data.join("assets")),
+    }
 }
 
 fn main() {
@@ -294,6 +313,7 @@ fn screenshot(args: &Args, assets: Arc<Assets>, platform: Arc<dyn Platform>, out
         touch: args.touch,
         ui_scale: args.ui_scale,
         asset_downloads: asset_downloads(args),
+        game_dir: args.game_dir.clone(),
     };
     let mut app =
         App::new(assets.clone(), &mut renderer, platform.clone(), cfg).unwrap_or_else(|e| fail(&e));
@@ -460,6 +480,7 @@ impl ApplicationHandler for Gui {
             touch: self.args.touch,
             ui_scale: self.args.ui_scale,
             asset_downloads: asset_downloads(&self.args),
+            game_dir: self.args.game_dir.clone(),
         };
         let app = App::new(
             self.assets.clone(),

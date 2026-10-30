@@ -2,6 +2,7 @@
 //! the keyboard; everything else runs here. Header: `ios/mcclient.h`.
 
 use mc_app::{App, AppConfig, GameAction, GameKey, Input, Key, TouchPhase};
+use mc_assets::gamedir::GameDir;
 use mc_assets::Assets;
 use mc_platform::{Level, Platform};
 use mc_render::{Gpu, Renderer};
@@ -132,6 +133,23 @@ pub struct McApp {
     surface_errors: u64,
 }
 
+/// The jar and assets to use: the picked game folder's when it has a 1.20.4 jar, else a jar
+/// copied into `dir`. Assets come from the game folder when it has them.
+fn find_game(dir: &Path, game: Option<&GameDir>) -> Result<(PathBuf, Assets), String> {
+    let assets = game
+        .and_then(|g| g.assets.clone())
+        .or_else(|| Some(dir.join("assets")).filter(|a| a.exists()));
+    if let Some(j) = game.and_then(|g| g.jar.as_ref()) {
+        match Assets::open(j, assets.as_deref()) {
+            Ok(a) => return Ok((j.clone(), a)),
+            Err(e) => return Err(format!("{}: {e}", j.display())),
+        }
+    }
+    let (jar, _) = find_jar(dir)?;
+    let a = Assets::open(&jar, assets.as_deref()).map_err(|e| format!("{}: {e}", jar.display()))?;
+    Ok((jar, a))
+}
+
 /// Find the user's client jar in `dir`: prefer names containing "1.20.4", accept any valid jar.
 fn find_jar(dir: &Path) -> Result<(PathBuf, Assets), String> {
     let mut jars: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -171,6 +189,7 @@ pub unsafe extern "C" fn mcc_app_create(
     width: u32,
     height: u32,
     documents_dir: *const c_char,
+    game_dir: *const c_char,
     err: *mut c_char,
     err_cap: usize,
 ) -> *mut McApp {
@@ -188,7 +207,23 @@ pub unsafe extern "C" fn mcc_app_create(
             Level::Info,
             &format!("mc-rs starting; drawable {width}x{height}"),
         );
-        let (jar, assets) = find_jar(&docs).inspect_err(|e| platform.log(Level::Error, e))?;
+        let game = (!game_dir.is_null())
+            .then(|| CStr::from_ptr(game_dir).to_str().ok())
+            .flatten()
+            .map(|p| mc_assets::gamedir::scan(Path::new(p)));
+        if let Some(g) = &game {
+            platform.log(
+                Level::Info,
+                &format!(
+                    "game folder {}:
+{}",
+                    g.root.display(),
+                    g.summary()
+                ),
+            );
+        }
+        let (jar, assets) =
+            find_game(&docs, game.as_ref()).inspect_err(|e| platform.log(Level::Error, e))?;
         platform.log(Level::Info, &format!("using jar {}", jar.display()));
         let instance = Gpu::default_instance();
         let surface = create_layer_surface(&instance, metal_layer)?;
@@ -209,7 +244,12 @@ pub unsafe extern "C" fn mcc_app_create(
         surface.configure(&gpu.device, &config);
         let mut renderer = Renderer::new(gpu, format);
         let cfg = AppConfig {
-            asset_downloads: Some(docs.join("assets")),
+            asset_downloads: Some(
+                game.as_ref()
+                    .and_then(|g| g.assets.clone())
+                    .unwrap_or_else(|| docs.join("assets")),
+            ),
+            game_dir: game,
             data_dir: docs,
             allow_quit: false,
             touch: true,
@@ -407,6 +447,51 @@ pub unsafe extern "C" fn mcc_app_wants_keyboard(a: *const McApp) -> bool {
 pub unsafe extern "C" fn mcc_app_keyboard_hidden(a: *mut McApp) {
     if let Some(a) = a.as_mut() {
         a.app.keyboard_dismissed();
+    }
+}
+
+/// Scan a folder the user picked for an existing installation; writes a summary for the
+/// launcher into `buf` and returns whether it has a 1.20.4 jar.
+///
+/// # Safety
+/// `path` must be a C string; `buf` writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_scan_game_dir(
+    path: *const c_char,
+    buf: *mut c_char,
+    cap: usize,
+) -> bool {
+    if path.is_null() {
+        return false;
+    }
+    let Ok(p) = CStr::from_ptr(path).to_str() else {
+        return false;
+    };
+    let g = mc_assets::gamedir::scan(Path::new(p));
+    write_err(&g.summary(), buf, cap);
+    g.jar.is_some()
+}
+
+/// A game controller button: GLFW gamepad numbering (A 0, B 1, X 2, Y 3, bumpers 4/5,
+/// back 6, start 7, guide 8, stick clicks 9/10, d-pad 11-14), triggers 349/350.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_gamepad_button(a: *mut McApp, button: i32, pressed: bool) {
+    if let Some(a) = a.as_mut() {
+        a.app.gamepad_button(button, pressed);
+    }
+}
+
+/// A game controller thumbstick, axes -1..1 with y up.
+///
+/// # Safety
+/// `a` must come from `mcc_app_create`.
+#[no_mangle]
+pub unsafe extern "C" fn mcc_app_gamepad_stick(a: *mut McApp, left: bool, x: f32, y: f32) {
+    if let Some(a) = a.as_mut() {
+        a.app.gamepad_stick(left, x, y);
     }
 }
 

@@ -1,10 +1,12 @@
 // Thin iOS shell.
-//  - LauncherView: native UIKit setup screen (jar import, username, render distance, Play,
-//    Share log). Native controls, so it works even if the game view's input path does not.
+//  - LauncherView: native UIKit setup screen (Minecraft folder or jar import, control layout
+//    import, username, render distance, Play, Share log). Native controls, so it works even if
+//    the game view's input path does not.
 //  - GameView: full-screen CAMetalLayer driven by a display link; touches and the keyboard are
 //    forwarded to the Rust app (crates/ffi/src/app.rs), which draws every in-game screen.
 // Built with plain clang in CI (no Xcode project); see ios/build-ipa.sh.
 
+#import <GameController/GameController.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -73,8 +75,7 @@ int32_t mcc_shell_http(const char *method, const char *url, const char *headers,
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
     req.HTTPMethod = @(method);
     req.timeoutInterval = 30;
-    for (NSString *line in [@(headers) componentsSeparatedByString:@"
-"]) {
+    for (NSString *line in [@(headers) componentsSeparatedByString:@"\n"]) {
         NSRange r = [line rangeOfString:@": "];
         if (r.location == NSNotFound) continue;
         [req setValue:[line substringFromIndex:r.location + 2] forHTTPHeaderField:[line substringToIndex:r.location]];
@@ -263,15 +264,75 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
 
 @end
 
+// ---- Game folder ----
+
+// The bookmark of the folder the user picked (Files keeps it valid across launches; the folder
+// itself is never copied).
+static NSString *const GameFolderKey = @"gameFolderBookmark";
+
+static NSURL *ResolveGameFolder(void) {
+    NSData *data = [NSUserDefaults.standardUserDefaults dataForKey:GameFolderKey];
+    if (!data) return nil;
+    BOOL stale = NO;
+    NSURL *url = [NSURL URLByResolvingBookmarkData:data options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+    if (!url || ![url startAccessingSecurityScopedResource]) return nil;
+    if (stale) {
+        NSData *fresh = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+        if (fresh) [NSUserDefaults.standardUserDefaults setObject:fresh forKey:GameFolderKey];
+    }
+    return url;
+}
+
+typedef NS_ENUM(NSInteger, PickKind) { PickJar, PickFolder, PickLayout };
+
+// ---- Game controller ----
+
+enum { PadButtonCount = 17 };
+
+// GCExtendedGamepad's buttons in GLFW gamepad order (see mcc_app_gamepad_button); the two
+// triggers follow as 15 and 16 and are sent as 349 and 350. A button the controller lacks is
+// nil and never pressed.
+static BOOL PadPressed(GCExtendedGamepad *g, int i) {
+    GCControllerButtonInput *b = nil;
+    switch (i) {
+        case 0: b = g.buttonA; break;
+        case 1: b = g.buttonB; break;
+        case 2: b = g.buttonX; break;
+        case 3: b = g.buttonY; break;
+        case 4: b = g.leftShoulder; break;
+        case 5: b = g.rightShoulder; break;
+        case 6: b = g.buttonOptions; break;
+        case 7: b = g.buttonMenu; break;
+        case 8: b = g.buttonHome; break;
+        case 9: b = g.leftThumbstickButton; break;
+        case 10: b = g.rightThumbstickButton; break;
+        case 11: b = g.dpad.up; break;
+        case 12: b = g.dpad.right; break;
+        case 13: b = g.dpad.down; break;
+        case 14: b = g.dpad.left; break;
+        case 15: b = g.leftTrigger; break;
+        case 16: b = g.rightTrigger; break;
+    }
+    return b.isPressed;
+}
+
 // ---- Launcher ----
 
 @interface RootViewController : UIViewController <UIDocumentPickerDelegate, UITextFieldDelegate>
 @property(nonatomic, strong) GameView *gameView;
 @property(nonatomic, strong) KeyCatcher *keyCatcher;
 @property(nonatomic, strong) CADisplayLink *displayLink;
-(nonatomic, strong) UIImpactFeedbackGenerator *lightHaptic, *mediumHaptic;
+@property(nonatomic, strong) UIImpactFeedbackGenerator *lightHaptic, *mediumHaptic;
 @property(nonatomic, strong) UIScrollView *launcher;
 @property(nonatomic, strong) UILabel *jarLabel;
+@property(nonatomic, strong) UILabel *folderLabel;
+// What the document picker is open for.
+@property(nonatomic, assign) PickKind picking;
+// The Minecraft folder the user picked, held open through its security-scoped bookmark.
+@property(nonatomic, strong) NSURL *gameFolder;
+@property(nonatomic, assign) BOOL gameFolderHasJar;
+// Controller buttons as last sent, by GLFW gamepad number (triggers at 15/16).
+@property(nonatomic, assign) uint32_t padButtons;
 @property(nonatomic, strong) UILabel *errorLabel;
 @property(nonatomic, strong) UITextField *nameField;
 @property(nonatomic, strong) UISlider *distanceSlider;
@@ -333,9 +394,14 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
     [stack addArrangedSubview:[self label:@"mc-rs" size:44 weight:UIFontWeightHeavy color:UIColor.whiteColor]];
     [stack addArrangedSubview:[self label:@"Minecraft: Java Edition 1.20.4 client (offline mode)" size:17 weight:UIFontWeightRegular color:dim]];
 
+    self.folderLabel = [self label:@"" size:15 weight:UIFontWeightRegular color:UIColor.whiteColor];
+    [stack addArrangedSubview:self.folderLabel];
+    [stack addArrangedSubview:[self button:@"Use a Minecraft folder…" action:@selector(pickFolder) prominent:NO]];
+
     self.jarLabel = [self label:@"" size:17 weight:UIFontWeightSemibold color:UIColor.whiteColor];
     [stack addArrangedSubview:self.jarLabel];
     [stack addArrangedSubview:[self button:@"Import client jar…" action:@selector(pickJar) prominent:NO]];
+    [stack addArrangedSubview:[self button:@"Import control layout (.json)…" action:@selector(pickLayout) prominent:NO]];
 
     [stack addArrangedSubview:[self label:@"Username" size:15 weight:UIFontWeightMedium color:dim]];
     self.nameField = [[UITextField alloc] init];
@@ -364,10 +430,15 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
 
     [stack addArrangedSubview:[self button:@"Share log" action:@selector(shareLog) prominent:NO]];
     [stack addArrangedSubview:[self label:
-        @"Your own 1.20.4 client jar is required (versions/1.20.4/1.20.4.jar from a PC install); nothing from "
-        @"Mojang ships with this app. You can also copy it into Files › On My iPad › mc-rs.\n\n"
-        @"In game, the small numbers in the bottom-right corner count frames (f) and taps (t). If taps don't "
-        @"respond, use Share log and send the file."
+        @"Your own 1.20.4 client jar is required; nothing from Mojang ships with this app.\n\n"
+        @"Easiest: \"Use a Minecraft folder\" and pick a PojavLauncher / Amethyst folder or a copied "
+        @".minecraft. Its 1.20.4 jar, assets, control layouts and server list are used where they are, "
+        @"and only missing sounds and the title panorama are downloaded. Otherwise import "
+        @"versions/1.20.4/1.20.4.jar, or copy it into Files › On My iPad › mc-rs.\n\n"
+        @"Touch controls are PojavLauncher's: your layout from controlmap/default.json is used, or import "
+        @"one above. Game controllers use controlmap/gamepads/default.json.\n\n"
+        @"Singleplayer isn't available: this app only joins servers. If something goes wrong, use Share "
+        @"log and send the file."
         size:13 weight:UIFontWeightRegular color:dim]];
 
     UILayoutGuide *g = scroll.contentLayoutGuide;
@@ -382,9 +453,20 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
 }
 
 - (void)refreshLauncher {
+    if (!self.gameFolder) self.gameFolder = ResolveGameFolder();
+    self.gameFolderHasJar = NO;
+    if (self.gameFolder) {
+        char summary[4096] = {0};
+        self.gameFolderHasJar = mcc_scan_game_dir(self.gameFolder.path.UTF8String, summary, sizeof summary);
+        self.folderLabel.text = [NSString stringWithFormat:@"Minecraft folder: %@\n%@", self.gameFolder.lastPathComponent,
+                                                           [NSString stringWithUTF8String:summary] ?: @""];
+    } else {
+        self.folderLabel.text = @"No Minecraft folder picked";
+    }
     NSString *jar = FindJar();
-    self.jarLabel.text = jar ? [NSString stringWithFormat:@"✓ Client jar: %@", jar] : @"✗ No client jar yet";
-    self.playButton.enabled = jar != nil;
+    if (self.gameFolderHasJar) self.jarLabel.text = @"✓ Using the folder's client jar";
+    else self.jarLabel.text = jar ? [NSString stringWithFormat:@"✓ Client jar: %@", jar] : @"✗ No client jar yet";
+    self.playButton.enabled = jar != nil || self.gameFolderHasJar;
     NSArray *opts = LoadOptions();
     self.nameField.text = GetOption(opts, @"username") ?: @"Player";
     NSString *rd = GetOption(opts, @"renderDistance");
@@ -424,7 +506,8 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
     CGSize d = [self.gameView drawableSize];
     char err[1024] = {0};
     McApp *app = mcc_app_create((__bridge void *)self.gameView.layer, (uint32_t)d.width, (uint32_t)d.height,
-                                DocumentsDir().UTF8String, err, sizeof err);
+                                DocumentsDir().UTF8String, self.gameFolder ? self.gameFolder.path.UTF8String : NULL,
+                                err, sizeof err);
     if (!app) {
         self.errorLabel.text = [NSString stringWithUTF8String:err] ?: @"Could not start.";
         return;
@@ -448,6 +531,7 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
     uint8_t haptics = mcc_app_take_haptics(app);
     if (haptics & 1) [self.lightHaptic impactOccurred];
     if (haptics & 2) [self.mediumHaptic impactOccurred];
+    [self pollGamepad:app];
     // Text fields take the keyboard (GameView adopts UIKeyInput); otherwise the key catcher
     // gets hardware key presses for movement without showing the on-screen keyboard.
     BOOL wants = mcc_app_wants_keyboard(app);
@@ -467,17 +551,98 @@ static int ActionFor(UIPress *p) API_AVAILABLE(ios(13.4)) {
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (void)pickJar {
-    UTType *jar = [UTType typeWithFilenameExtension:@"jar"] ?: UTTypeData;
-    UIDocumentPickerViewController *p =
-        [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ jar, UTTypeZIP, UTTypeData ] asCopy:YES];
+// The current controller's buttons (on change) and sticks (every frame), like Pojav's
+// GLFW gamepad polling.
+- (void)pollGamepad:(McApp *)app {
+    GCExtendedGamepad *g = GCController.current.extendedGamepad;
+    uint32_t now = 0;
+    for (int i = 0; g && i < PadButtonCount; i++) now |= (uint32_t)PadPressed(g, i) << i;
+    uint32_t changed = now ^ self.padButtons;
+    for (int i = 0; i < PadButtonCount; i++) {
+        if (!(changed & (1u << i))) continue;
+        int32_t button = i == 15 ? 349 : i == 16 ? 350 : i;
+        mcc_app_gamepad_button(app, button, (now >> i) & 1);
+    }
+    self.padButtons = now;
+    if (g) {
+        mcc_app_gamepad_stick(app, true, g.leftThumbstick.xAxis.value, g.leftThumbstick.yAxis.value);
+        mcc_app_gamepad_stick(app, false, g.rightThumbstick.xAxis.value, g.rightThumbstick.yAxis.value);
+    }
+}
+
+- (void)present:(NSArray<UTType *> *)types copy:(BOOL)copy kind:(PickKind)kind {
+    self.picking = kind;
+    UIDocumentPickerViewController *p = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:copy];
     p.delegate = self;
     [self presentViewController:p animated:YES completion:nil];
+}
+
+- (void)pickJar {
+    UTType *jar = [UTType typeWithFilenameExtension:@"jar"] ?: UTTypeData;
+    [self present:@[ jar, UTTypeZIP, UTTypeData ] copy:YES kind:PickJar];
+}
+
+// Opened in place (not copied): game folders are often many gigabytes.
+- (void)pickFolder {
+    [self present:@[ UTTypeFolder ] copy:NO kind:PickFolder];
+}
+
+- (void)pickLayout {
+    [self present:@[ UTTypeJSON ] copy:YES kind:PickLayout];
+}
+
+- (void)usePickedFolder:(NSURL *)url {
+    if (![url startAccessingSecurityScopedResource]) {
+        self.errorLabel.text = @"No access to that folder.";
+        return;
+    }
+    NSError *error = nil;
+    NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&error];
+    if (!bookmark) {
+        self.errorLabel.text = [NSString stringWithFormat:@"Can't remember that folder: %@", error.localizedDescription];
+        [url stopAccessingSecurityScopedResource];
+        return;
+    }
+    [NSUserDefaults.standardUserDefaults setObject:bookmark forKey:GameFolderKey];
+    [self.gameFolder stopAccessingSecurityScopedResource];
+    self.gameFolder = url;
+    self.errorLabel.text = @"";
+    [self refreshLauncher];
+}
+
+// A touch layout becomes controlmap/default.json, a gamepad mapping
+// controlmap/gamepads/default.json; both are read before the game folder's.
+- (void)importLayout:(NSURL *)src {
+    NSData *data = [NSData dataWithContentsOfURL:src];
+    NSString *text = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (!text) {
+        self.errorLabel.text = @"Could not read that file.";
+        return;
+    }
+    BOOL gamepad = [text containsString:@"mGameMappingList"];
+    NSString *dir = [DocumentsDir() stringByAppendingPathComponent:gamepad ? @"controlmap/gamepads" : @"controlmap"];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *dst = [dir stringByAppendingPathComponent:@"default.json"];
+    if ([data writeToFile:dst atomically:YES]) {
+        self.errorLabel.text = @"";
+        self.jarLabel.text = [NSString stringWithFormat:@"✓ Imported %@ as the %@", src.lastPathComponent,
+                                                        gamepad ? @"gamepad mapping" : @"touch layout"];
+    } else {
+        self.errorLabel.text = @"Could not save the layout.";
+    }
 }
 
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *src = urls.firstObject;
     if (!src) return;
+    if (self.picking == PickFolder) {
+        [self usePickedFolder:src];
+        return;
+    }
+    if (self.picking == PickLayout) {
+        [self importLayout:src];
+        return;
+    }
     NSString *name = src.lastPathComponent;
     if (![name.pathExtension.lowercaseString isEqualToString:@"jar"]) name = [name stringByAppendingPathExtension:@"jar"];
     NSURL *dst = [NSURL fileURLWithPath:[DocumentsDir() stringByAppendingPathComponent:name]];

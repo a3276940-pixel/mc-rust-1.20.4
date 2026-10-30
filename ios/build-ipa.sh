@@ -21,7 +21,7 @@ xcrun --sdk iphoneos clang \
     -fobjc-arc -O2 -Iios \
     ios/main.m "$LIB" \
     -framework UIKit -framework Foundation -framework Security -framework SystemConfiguration \
-    -framework Metal -framework QuartzCore -framework CoreGraphics -framework UniformTypeIdentifiers \
+    -framework Metal -framework QuartzCore -framework CoreGraphics -framework UniformTypeIdentifiers -framework GameController \
     -lobjc -lresolv -o "$APP/mcrs"
 cp ios/Info.plist "$APP/Info.plist"
 plutil -lint "$APP/Info.plist"

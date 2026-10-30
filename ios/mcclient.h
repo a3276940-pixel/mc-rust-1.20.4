@@ -14,10 +14,12 @@ extern "C" {
 
 typedef struct McApp McApp;
 
-// Create the app. documents_dir must contain the user's 1.20.4 client jar.
+// Create the app. documents_dir is the app's own folder (log, options, a copied client jar).
+// game_dir (nullable) is an existing Minecraft / PojavLauncher folder the user picked: its
+// 1.20.4 jar, assets, control layouts and server list are used in place.
 // Returns NULL and writes a human-readable reason into err on failure.
 McApp *mcc_app_create(void *metal_layer, uint32_t width, uint32_t height, const char *documents_dir,
-                      char *err, size_t err_cap);
+                      const char *game_dir, char *err, size_t err_cap);
 void mcc_app_resize(McApp *app, uint32_t width, uint32_t height);
 void mcc_app_frame(McApp *app);
 // One finger: id stays the same from began to ended. phase: 0 began, 1 moved, 2 ended,
@@ -40,12 +42,20 @@ uint8_t mcc_app_take_haptics(McApp *app);
 void mcc_app_action(McApp *app, int32_t action);
 // The player list key (Tab) held or released.
 void mcc_app_player_list(McApp *app, bool down);
+// A game controller button: GLFW gamepad numbering (A 0, B 1, X 2, Y 3, bumpers 4/5, back 6,
+// start 7, guide 8, stick clicks 9/10, d-pad up/right/down/left 11-14), triggers 349/350.
+void mcc_app_gamepad_button(McApp *app, int32_t button, bool pressed);
+// A thumbstick (left or right), axes -1..1 with y up.
+void mcc_app_gamepad_stick(McApp *app, bool left, float x, float y);
 void mcc_app_free(McApp *app);
+
+// Scan a picked folder for an existing installation. Writes a summary for the launcher into
+// buf and returns whether it holds a 1.20.4 client jar.
+bool mcc_scan_game_dir(const char *path, char *buf, size_t cap);
 
 // ---- Implemented by the shell, called by Rust ----
 
-// Blocking HTTP request from a background thread. headers: "Key: Value
-" lines. The body
+// Blocking HTTP request from a background thread. headers: "Key: Value\n" lines. The body
 // (or an error message) is passed to sink, possibly in pieces. Returns the status code, or -1
 // if the request failed.
 int32_t mcc_shell_http(const char *method, const char *url, const char *headers, const uint8_t *body,

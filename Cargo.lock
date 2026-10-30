@@ -803,6 +803,9 @@ dependencies = [
 [[package]]
 name = "mc-input"
 version = "0.1.0"
+dependencies = [
+ "mc-protocol",
+]
 
 [[package]]
 name = "mc-mesh"
